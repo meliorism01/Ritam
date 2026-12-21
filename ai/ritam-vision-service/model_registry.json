@@ -1,0 +1,82 @@
+{
+  "active_detector_key": "rtdetr_coco_pretrained",
+  "active_segmenter_key": "sam2_hiera_tiny",
+  "models": [
+    {
+      "key": "rtdetr_coco_pretrained",
+      "role": "DETECTOR",
+      "architecture": "RT-DETR (ResNet-50vd)",
+      "model_name": "PekingU/rtdetr_r50vd",
+      "version": "coco-pretrained-1.0",
+      "license": "Apache-2.0",
+      "checkpoint_location": "./model_cache",
+      "model_mode": "COCO_PRETRAINED",
+      "class_mapping": {
+        "source": "COCO_80_CLASSES",
+        "supports_tree_classes": false
+      },
+      "training_dataset_version": "COCO-2017 (upstream)",
+      "training_timestamp": null,
+      "evaluation_metrics": {
+        "status": "BLOCKED_BY_DATASET",
+        "note": "Generic COCO weights; not evaluated for ecological tree detection."
+      },
+      "inference_compatibility": "rt-detr-hf-v1",
+      "status": "ACTIVE_FALLBACK_COCO"
+    },
+    {
+      "key": "rtdetr_tree_v1",
+      "role": "DETECTOR",
+      "architecture": "RT-DETR (ResNet-50vd)",
+      "model_name": "ritam-rtdetr-tree-v1",
+      "version": "0.0.0-untrained",
+      "license": "Apache-2.0",
+      "checkpoint_location": "./checkpoints/rtdetr_tree_v1",
+      "model_mode": "TREE_SPECIFIC",
+      "class_mapping": {
+        "0": "sapling",
+        "1": "mature_tree",
+        "2": "tree_stump",
+        "3": "fallen_tree",
+        "4": "dead_tree"
+      },
+      "training_dataset_version": "ai/datasets/tree_detection (pending curation)",
+      "training_timestamp": null,
+      "evaluation_metrics": {
+        "status": "BLOCKED_BY_DATASET",
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "map50": null,
+        "map50_95": null,
+        "mae": null,
+        "rmse": null
+      },
+      "inference_compatibility": "rt-detr-hf-v1",
+      "status": "AWAITING_DATASET_TRAINING"
+    },
+    {
+      "key": "sam2_hiera_tiny",
+      "role": "SEGMENTER",
+      "architecture": "SAM 2.1 Hiera Tiny",
+      "model_name": "facebook/sam2.1-hiera-tiny",
+      "version": "sam2.1-1.0",
+      "license": "Apache-2.0",
+      "checkpoint_location": "./model_cache",
+      "model_mode": "PROMPTABLE_SEGMENTATION",
+      "class_mapping": {
+        "note": "Class-agnostic promptable segmentation driven by detector boxes."
+      },
+      "training_dataset_version": "SA-V (upstream)",
+      "training_timestamp": null,
+      "evaluation_metrics": {
+        "status": "BLOCKED_BY_DATASET",
+        "iou": null,
+        "dice": null,
+        "mask_ap": null
+      },
+      "inference_compatibility": "sam2-hf-v1",
+      "status": "ACTIVE"
+    }
+  ]
+}
