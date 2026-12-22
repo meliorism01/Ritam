@@ -1,0 +1,184 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RITAM</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
+<style>
+:root{--bg:#0e2a1a;--card:#0e2a1aeb;--line:#2f5d3d;--acc:#8bd450;--tx:#e6f4dc;--mut:#9ab8a0}
+html,body,#map{margin:0;height:100%;font:14px system-ui,sans-serif;color:var(--tx)}
+.card{position:absolute;z-index:2;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:0 6px 20px #0008;backdrop-filter:blur(6px)}
+input,button,select{font:inherit;box-sizing:border-box;margin:3px 0;color:var(--tx);background:#173d27;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+input{width:100%}input[type=range]{padding:0;accent-color:var(--acc)}
+button{cursor:pointer}button.on,button.go{background:var(--acc);color:#10260f;border-color:var(--acc);font-weight:600}button.stop{background:#c62828;border-color:#c62828}
+button:disabled{opacity:.5}h3{margin:0 0 6px;font-size:13px;color:var(--acc);text-transform:uppercase;letter-spacing:.06em}
+#search{top:12px;left:12px;width:310px}#res div{padding:6px 4px;cursor:pointer;border-top:1px solid var(--line)}
+#views{top:12px;right:56px;display:flex;gap:4px;flex-wrap:wrap;max-width:420px;justify-content:flex-end}
+#scan{top:150px;left:12px;width:310px;max-height:calc(100% - 170px);overflow:auto}
+#coords{bottom:28px;left:12px;width:310px;font:12px ui-monospace,monospace}
+#graph{bottom:28px;right:12px;width:270px}
+#toast{top:70px;left:50%;transform:translateX(-50%);display:none;max-width:60%}
+.row{display:flex;gap:6px;align-items:center}.mut{color:var(--mut)}.dot{width:10px;height:10px;border-radius:2px;display:inline-block}
+.handle{width:18px;height:18px;border-radius:50%;background:var(--acc);border:3px solid #fff;cursor:ew-resize}
+@media(max-width:760px){#search,#scan,#coords{width:calc(100% - 24px)}#scan{top:auto;bottom:150px;max-height:38%}#coords{bottom:12px}#graph,#views{display:none}}
+</style>
+<div id="map"></div>
+<div class="card" id="search"><h3>RITAM</h3><div class="row"><input id="q" placeholder="Search place, city, state"><button id="sgo">Go</button></div><div id="res"></div></div>
+<div class="card" id="views">
+<button id="b0" class="on">Satellite</button><button id="b1">Sentinel-2</button><button id="b2">Street</button><button id="mode" class="on">3D</button><button id="heat">Thermal</button><button id="ndvi">NDVI</button></div>
+<div class="card" id="scan"><h3>Scan area (circle)</h3>
+<span class="mut">Click the map to place the circle. Drag the green handle to resize.</span>
+<div class="row"><input type="range" id="rs" min="0.5" max="10" step="0.1" value="5"><input id="rn" type="number" min="0.5" max="10" step="0.1" value="5" style="width:80px"> km</div>
+<div class="row"><button id="scanbtn" class="go" style="flex:1">Scan</button><button id="stopbtn" class="stop" disabled>Stop</button></div>
+<div id="msg" class="mut"></div><div id="count" style="font-weight:700;margin-top:6px"></div>
+<span class="dot" style="background:#ff1744"></span> trees <span class="dot" style="background:#00e676"></span> other objects<div id="hist"></div>
+<a href="/api/scan.csv" style="color:var(--acc)">Download all tree x, y, z (CSV)</a></div>
+<div class="card" id="coords"><h3>Coordinates</h3><div id="cur">Cursor: –</div><div id="ctr">Circle centre: –</div><div id="viewinfo"></div>
+<div class="row"><button id="copy">Copy centre</button><button id="route">Route to pin</button></div>
+<div class="row"><input id="goto" placeholder="lat, lon"><button id="gobtn">Go</button></div></div>
+<div class="card" id="graph"></div><div class="card" id="toast"></div>
+<script>
+const $=id=>document.getElementById(id),fc=(f=[])=>({type:'FeatureCollection',features:f});
+const poly=(ring,p={})=>({type:'Feature',properties:p,geometry:{type:'Polygon',coordinates:[ring]}});
+const around=([x,y],r,n=72)=>[...Array(n+1)].map((_,i)=>{const a=(i%n)*2*Math.PI/n;return[x+r*Math.cos(a)/(111320*Math.cos(y*Math.PI/180)),y+r*Math.sin(a)/110574]});
+const rect=(w,s,e,n)=>[[w,s],[e,s],[e,n],[w,n],[w,s]];
+const metres=(a,b)=>Math.hypot((a[0]-b[0])*111320*Math.cos(a[1]*Math.PI/180),(a[1]-b[1])*110574);
+let tt;function say(t,err){$('msg').textContent=t;if(err){const k=$('toast');k.textContent=t;k.style.display='block';clearTimeout(tt);tt=setTimeout(()=>k.style.display='none',9000)}}
+window.onerror=m=>say('Error: '+m,1);window.onunhandledrejection=e=>say('Error: '+(e.reason?.message||e.reason),1);
+const ras=(u,z,a)=>({type:'raster',tiles:[u],tileSize:256,maxzoom:z,attribution:a});
+const day=new Date(Date.now()-7*864e5).toISOString().slice(0,10),EX=1.4;
+const map=new maplibregl.Map({container:'map',center:[74.857,32.726],zoom:12,maxZoom:22,pitch:55,maxPitch:78,style:{version:8,glyphs:'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',sources:{
+ sat:ras('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',18,'Imagery © Esri'),
+ street:ras('https://tile.openstreetmap.org/{z}/{x}/{y}.png',19,'© OpenStreetMap'),
+ s2:ras('https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg',14,'Sentinel-2 cloudless by EOX (modified Copernicus Sentinel data 2023)'),
+ heat:ras(`https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_Land_Surface_Temp_Day/default/${day}/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png`,7,'NASA GIBS'),
+ osm:{type:'vector',url:'https://tiles.openfreemap.org/planet',attribution:'© OpenMapTiles © OpenStreetMap contributors'},
+ dem:{type:'raster-dem',tiles:['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],encoding:'terrarium',tileSize:256,maxzoom:14}},
+ layers:[{id:'sat',type:'raster',source:'sat'},{id:'street',type:'raster',source:'street',layout:{visibility:'none'}},{id:'s2',type:'raster',source:'s2',layout:{visibility:'none'}}],terrain:{source:'dem',exaggeration:EX}}});
+map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'top-right');map.addControl(new maplibregl.ScaleControl());
+const gps=new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true,showUserHeading:true});map.addControl(gps,'top-right');
+let me,dest,pin,three=true,heatOn=false,ndviOn=false,osm=[],found=[],scanning=false,ctl,circle={c:null,r:5000},cMk,hMk;
+gps.on('geolocate',p=>me=[p.coords.longitude,p.coords.latitude]);
+const data=(id,f)=>{const s=map.getSource(id);if(!s)throw Error('Map is still loading. Refresh with Ctrl+F5.');s.setData(fc(f))};
+map.on('style.load',()=>{
+ map.addLayer({id:'heat',type:'raster',source:'heat',layout:{visibility:'none'},paint:{'raster-opacity':.7,'raster-resampling':'nearest'}});
+ map.addLayer({id:'borders',type:'line',source:'osm','source-layer':'boundary',filter:['<=',['get','admin_level'],4],paint:{'line-color':'#f8e16c','line-dasharray':[4,2],'line-width':1.5}});
+ map.addLayer({id:'roads',type:'line',source:'osm','source-layer':'transportation',minzoom:6,filter:['in',['get','class'],['literal',['motorway','trunk','primary','secondary','tertiary','minor','service']]],paint:{'line-color':['match',['get','class'],'motorway','#ffb74d','trunk','#ffd54f','primary','#fff176','#ffffffb0'],'line-width':['interpolate',['linear'],['zoom'],6,.5,14,1.5,18,5],'line-opacity':.8}});
+ map.addLayer({id:'buildings',source:'osm','source-layer':'building',type:'fill-extrusion',minzoom:14,paint:{'fill-extrusion-color':'#d9d4c7','fill-extrusion-height':['coalesce',['get','render_height'],6],'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':.85}});
+ ['grid','area','objects','trees','crowns','radar','route'].forEach(s=>map.addSource(s,{type:'geojson',data:fc()}));
+ const line=(id,c,w)=>map.addLayer({id:id+'-line',source:id,type:'line',paint:{'line-color':c,'line-width':w}});
+ map.addLayer({id:'grid-fill',source:'grid',type:'fill',paint:{'fill-color':'#ffea00','fill-opacity':['min',.35,['/',['get','n'],400]]}});
+ line('grid','#ffffff66',1);line('area','#8bd450',3);line('objects','#00e676',2);line('trees','#ff1744',2);line('route','#4aa3ff',6);
+ map.addLayer({id:'radar-fill',source:'radar',type:'fill',filter:['==',['get','k'],'ring'],paint:{'fill-color':'#8bd450','fill-opacity':['get','a']}});
+ map.addLayer({id:'radar-line',source:'radar',type:'line',paint:{'line-color':'#caff7a','line-width':3}});
+ const trunk=['==',['get','part'],'trunk'];
+ map.addLayer({id:'crowns',source:'crowns',type:'fill-extrusion',paint:{'fill-extrusion-color':['case',trunk,'#6b4a2b','#3f9b3a'],'fill-extrusion-base':['case',trunk,0,2],'fill-extrusion-height':['case',trunk,2.5,['get','h']],'fill-extrusion-opacity':.9}});
+ ['objects','trees'].forEach(id=>map.addLayer({id:id+'-hit',source:id,type:'fill',paint:{'fill-opacity':0}}));
+ const font=['Open Sans Regular','Arial Unicode MS Regular'],nm=['coalesce',['get','name:latin'],['get','name']];
+ const label=(id,layer,filter,size,minzoom,layout={},color='#fff')=>map.addLayer({id,type:'symbol',source:'osm','source-layer':layer,filter,minzoom,layout:{'text-field':nm,'text-font':font,'text-size':size,'text-pitch-alignment':'viewport','text-max-width':8,...layout},paint:{'text-color':color,'text-halo-color':'#000c','text-halo-width':1.6}});
+ label('l-country','place',['==',['get','class'],'country'],16,2,{'text-transform':'uppercase'},'#f8e16c');
+ label('l-state','place',['in',['get','class'],['literal',['state','province']]],14,4,{'text-transform':'uppercase','text-letter-spacing':.1},'#f8e16c');
+ label('l-city','place',['in',['get','class'],['literal',['city','town']]],17,4);
+ label('l-village','place',['in',['get','class'],['literal',['village','suburb','neighbourhood','hamlet']]],13,10);
+ label('l-water','water_name',['has','name'],12,8,{},'#8ecbff');
+ label('l-road','transportation_name',['has','name'],11,12,{'symbol-placement':'line','text-pitch-alignment':'map','text-field':['coalesce',nm,['get','ref']]},'#fff6b0');
+ label('l-poi','poi',['<=',['get','rank'],25],11,15);
+ graph();
+});
+function drawCircle(){
+ const {c,r}=circle;if(!c)return;data('area',[poly(around(c,r))]);
+ const e=[c[0]+r/(111320*Math.cos(c[1]*Math.PI/180)),c[1]];
+ if(!cMk){cMk=new maplibregl.Marker({draggable:true,color:'#8bd450'}).setLngLat(c).addTo(map);
+  const h=document.createElement('div');h.className='handle';hMk=new maplibregl.Marker({element:h,draggable:true}).setLngLat(e).addTo(map);
+  cMk.on('drag',()=>{circle.c=cMk.getLngLat().toArray();drawCircle()});
+  hMk.on('drag',()=>{setR(metres(circle.c,hMk.getLngLat().toArray()),true)});hMk.on('dragend',drawCircle)}
+ cMk.setLngLat(c);if(!hMk._pos||!hMk.isDragging)hMk.setLngLat(e);
+ $('ctr').textContent=`Circle centre: ${c[1].toFixed(6)}, ${c[0].toFixed(6)}`;
+}
+function setR(m,fromHandle){circle.r=Math.min(10000,Math.max(500,m));$('rs').value=$('rn').value=(circle.r/1000).toFixed(1);if(circle.c)fromHandle?data('area',[poly(around(circle.c,circle.r))]):drawCircle()}
+$('rs').oninput=e=>setR(e.target.value*1000);$('rn').onchange=e=>setR(e.target.value*1000);
+function lock(on){scanning=on;$('scanbtn').disabled=on;$('stopbtn').disabled=!on;$('rs').disabled=$('rn').disabled=on}
+function radar(c,r){
+ const t0=Date.now(),was=heatOn;map.setLayoutProperty('heat','visibility','visible');
+ const id=setInterval(()=>{const s=(Date.now()-t0)/1000,ph=(s/2.5)%1,a=s*3,end=[c[0]+r*Math.cos(a)/(111320*Math.cos(c[1]*Math.PI/180)),c[1]+r*Math.sin(a)/110574];
+  data('radar',[poly(around(c,Math.max(1,r*ph),48),{k:'ring',a:.35*(1-ph)}),{type:'Feature',properties:{k:'sweep'},geometry:{type:'LineString',coordinates:[c,end]}}]);
+  say(`Scanning… ${Math.floor(s)} s. Press Stop to cancel.`)},50);
+ return()=>{clearInterval(id);data('radar',[]);map.setLayoutProperty('heat','visibility',was?'visible':'none')};
+}
+async function objects(c,r,signal){
+ const a=`(around:${r},${c[1]},${c[0]})`;
+ const q=`[out:json][timeout:90];(node["natural"="tree"]${a};way["building"]${a};way["natural"="water"]${a};nwr["amenity"]${a};nwr["man_made"]${a};nwr["power"~"tower|substation|pole"]${a};);out tags bb qt;`;
+ const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q}),signal});
+ if(!res.ok)throw Error();const j=await res.json();if(j.remark)throw Error();
+ return j.elements.map(e=>{const d=.00002,b=e.bounds||{minlon:e.lon-d,maxlon:e.lon+d,minlat:e.lat-d,maxlat:e.lat+d},t=e.tags||{};
+  return poly(rect(b.minlon,b.minlat,b.maxlon,b.maxlat),{tree:t.natural==='tree',name:t.name||t.amenity||t.man_made||t.power||t.natural||'building',lon:(b.minlon+b.maxlon)/2,lat:(b.minlat+b.maxlat)/2})});
+}
+async function getJson(url,signal){const r=await fetch(url,{signal}),d=await r.json().catch(()=>({detail:'Server error. See the VS Code terminal.'}));if(!r.ok)throw Error(d.detail);return d}
+async function sentinel(c,r,signal){
+ const d=await getJson(`/api/ndvi?lat=${c[1]}&lon=${c[0]}&radius=${r}`,signal);
+ if(map.getLayer('ndvi')){map.removeLayer('ndvi');map.removeSource('ndvi')}
+ map.addSource('ndvi',{type:'image',url:d.url,coordinates:d.corners});
+ map.addLayer({id:'ndvi',type:'raster',source:'ndvi',layout:{visibility:ndviOn?'visible':'none'},paint:{'raster-opacity':.7}},'area-line');
+ return` Sentinel-2 ${d.date}, ${Math.round(d.cloud)}% cloud, mean NDVI ${d.mean.toFixed(2)}.`;
+}
+function draw(){
+ const mapped=osm.filter(f=>f.properties.tree),other=osm.filter(f=>!f.properties.tree);
+ const extra=mapped.filter(m=>!found.some(f=>metres([f.properties.lon,f.properties.lat],[m.properties.lon,m.properties.lat])<3));
+ data('trees',[...found,...extra]);data('objects',other);
+ data('crowns',found.flatMap(f=>{const p=f.properties,c=[p.lon,p.lat],r=Math.sqrt(p.m2/Math.PI);return[poly(around(c,.35,6),{part:'trunk'}),poly(around(c,r,8),{part:'crown',h:Math.max(3,p.h||6)})]}));
+ $('count').textContent=`Trees: ${found.length+extra.length} (${found.length} AI canopy, ${extra.length} OSM) · Objects: ${other.length}`;
+}
+$('scanbtn').onclick=async()=>{
+ if(!circle.c)return say('Click the map to place the scan circle first.',1);
+ const c=circle.c,r=circle.r;ctl=new AbortController();const sg=ctl.signal;lock(true);found=[];osm=[];data('grid',[]);
+ const b=new maplibregl.LngLatBounds();around(c,r,16).forEach(p=>b.extend(p));map.fitBounds(b,{padding:{left:360,top:80,right:60,bottom:60},maxZoom:16});
+ const stop=radar(c,r);let warn='',nd='';
+ try{
+  const [s,obj]=await Promise.all([getJson(`/api/scan?lat=${c[1]}&lon=${c[0]}&radius=${r}`,sg),
+   objects(c,r,sg).catch(e=>{if(e.name==='AbortError')throw e;warn=' Other objects failed; try a smaller radius.';return[]}),
+   sentinel(c,r,sg).then(t=>nd=t).catch(e=>{if(e.name==='AbortError')throw e;warn+=' Sentinel-2 failed.'})]);
+  osm=obj;found=s.trees.map(([lon,lat,z])=>{const q=Math.max(1.5,z*.25),dx=q/(111320*Math.cos(lat*Math.PI/180)),dy=q/110574;return poly(rect(lon-dx,lat-dy,lon+dx,lat+dy),{lon,lat,h:z,m2:Math.PI*q*q})});
+  data('grid',s.cells.map(([w,so,e,n,k])=>poly(rect(w,so,e,n),{n:k})));draw();
+  const mx=Math.max(1,...s.hist);
+  $('hist').innerHTML='<b>Tree heights</b>'+['3–5','5–10','10–15','15–20','20+'].map((l,i)=>`<div>${l} m: ${s.hist[i]}<div style="height:6px;background:#ff1744;width:${100*s.hist[i]/mx}%"></div></div>`).join('');
+  say(`${s.total} tree tops estimated (${s.trees.length} nearest drawn), on ${s.device}.${warn}${nd}`);
+ }catch(e){say(e.name==='AbortError'?'Scan stopped.':e.message,e.name!=='AbortError')}
+ finally{stop();lock(false)}
+};
+$('stopbtn').onclick=()=>ctl?.abort();
+$('ndvi').onclick=async()=>{
+ ndviOn=!ndviOn;$('ndvi').classList.toggle('on',ndviOn);
+ if(!ndviOn){if(map.getLayer('ndvi'))map.setLayoutProperty('ndvi','visibility','none');return}
+ const c=circle.c||map.getCenter().toArray();try{say('Loading Sentinel-2…');say(await sentinel(c,circle.c?circle.r:5000))}catch(e){say(e.message,1)}
+};
+$('heat').onclick=()=>{heatOn=!heatOn;$('heat').classList.toggle('on',heatOn);map.setLayoutProperty('heat','visibility',heatOn?'visible':'none');say(`Land surface temperature ${day}, about 1 km pixels. Blank means no data.`)};
+['b0','b1','b2'].forEach((id,i)=>$(id).onclick=()=>{['sat','s2','street'].forEach((l,j)=>{map.setLayoutProperty(l,'visibility',i===j?'visible':'none');$('b'+j).classList.toggle('on',i===j)})});
+$('mode').onclick=()=>{three=!three;map.setTerrain(three?{source:'dem',exaggeration:EX}:null);['crowns','buildings'].forEach(l=>map.setLayoutProperty(l,'visibility',three?'visible':'none'));map.easeTo({pitch:three?55:0,bearing:0});$('mode').classList.toggle('on',three);$('mode').textContent=three?'3D':'2D'};
+map.on('click',e=>{
+ const hit=map.queryRenderedFeatures(e.point,{layers:['trees-hit','objects-hit','grid-fill']})[0];
+ if(hit){const p=hit.properties;new maplibregl.Popup().setLngLat(e.lngLat).setText(p.n?`Grid cell: ${p.n} trees`:`${p.name||'Tree'} at ${(+p.lat).toFixed(7)}, ${(+p.lon).toFixed(7)}${p.h?' | z (height) '+(+p.h).toFixed(1)+' m':''}`).addTo(map);return}
+ if(!scanning){circle.c=e.lngLat.toArray();hMk?.setLngLat([0,0]);drawCircle()}
+});
+map.on('contextmenu',e=>{dest=e.lngLat.toArray();pin?.remove();pin=new maplibregl.Marker({color:'#ea4335'}).setLngLat(dest).addTo(map);say('Pin placed. Turn on location, then press Route to pin.')});
+$('route').onclick=async()=>{try{
+ if(!me||!dest)throw Error('Turn on location (target button) and right-click a destination first.');
+ const d=await getJson(`https://router.project-osrm.org/route/v1/driving/${me};${dest}?overview=full&geometries=geojson`);
+ if(d.code!=='Ok')throw Error('No route found.');const r=d.routes[0];data('route',[{type:'Feature',properties:{},geometry:r.geometry}]);
+ say(`Route: ${(r.distance/1000).toFixed(1)} km, about ${Math.round(r.duration/60)} min`)}catch(e){say(e.message,1)}};
+$('copy').onclick=()=>circle.c?navigator.clipboard.writeText(`${circle.c[1]}, ${circle.c[0]}`).then(()=>say('Centre coordinates copied.')):say('Place a circle first.',1);
+async function search(){const r=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q='+encodeURIComponent($('q').value))).json();
+ $('res').replaceChildren(...r.map(x=>{const d=document.createElement('div');d.textContent=x.display_name;d.onclick=()=>{map.flyTo({center:[+x.lon,+x.lat],zoom:13});$('res').replaceChildren()};return d}));if(!r.length)$('res').textContent='Place not found.'}
+$('sgo').onclick=search;$('q').onkeydown=e=>e.key==='Enter'&&search();
+$('gobtn').onclick=()=>{const m=$('goto').value.match(/(-?\d+\.?\d*)\s*[, ]\s*(-?\d+\.?\d*)/);m?map.flyTo({center:[+m[2],+m[1]],zoom:16}):say('Type coordinates as: lat, lon',1)};
+map.on('mousemove',e=>{const z=map.queryTerrainElevation(e.lngLat);$('cur').textContent=`Cursor: ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}${z==null?'':' | ~'+Math.round(z/(three?EX:1))+' m'}`});
+const info=()=>{const c=map.getCenter();$('viewinfo').textContent=`View: ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)} | zoom ${map.getZoom().toFixed(1)} | tilt ${Math.round(map.getPitch())}° | bearing ${Math.round(map.getBearing())}°`};
+map.on('move',info);info();
+let gt;map.on('moveend',()=>{clearTimeout(gt);gt=setTimeout(graph,1000)});
+async function graph(){
+ const c=circle.c?{lat:circle.c[1],lng:circle.c[0]}:map.getCenter().wrap();
+ try{
+  const h=(await(await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lng}&hourly=relative_humidity_2m,soil_moisture_0_to_1cm&past_days=1&forecast_days=1&timezone=auto`)).json()).hourly;
+  const hum=h.relative_humidity_2m,soil=h.soil_moisture_0_to_1cm.map(v=>v==null?null:v*100);
+  const path=(a,col)=>`<polyline fill="none" stroke="${col}" stroke-width="2" points="${a.map((v,i)=>v==null?'':`${i*250/(a.length-1)},${80-v*.8}`).join(' ')}"/>`;
+  const last=a=>{const v=a[24+new Date().getHours()];return v==null?'–':Math.round(v)+'%'};
+  $('graph').innerHTML=`<h3>Soil and humidity</h3><svg viewBox="0 0 250 80" width="100%">${path(hum,'#4aa3ff')}${path(soil,'#d2a05a')}</svg><span style="color:#4aa3ff">Humidity ${last(hum)}</span> · <span style="color:#d2a05a">Soil moisture ${last(soil)}</span><br><span class="mut">Model estimate for the circle centre (or map centre)</span>`;
+ }catch{$('graph').textContent='Soil and humidity data unavailable.'}
+}
+</script>
