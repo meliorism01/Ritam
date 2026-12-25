@@ -33,9 +33,9 @@ function normalizeProjectBoundaryFeature(proj) {
   const geom = proj.boundary?.type
     ? proj.boundary
     : {
-        type: 'Polygon',
-        coordinates: [proj.boundary.map(([lat, lng]) => [lng, lat])],
-      };
+      type: 'Polygon',
+      coordinates: [proj.boundary.map(([lat, lng]) => [lng, lat])],
+    };
   return {
     type: 'Feature',
     properties: {
@@ -63,6 +63,8 @@ export default function UnifiedMapLibreMap({
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const threeTreesRef = useRef([]);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
 
   const [internalMode, setInternalMode] = useState('2D');
   const mode = externalMode ?? internalMode;
@@ -134,6 +136,13 @@ export default function UnifiedMapLibreMap({
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
     map.on('zoomend', () => setZoom(Math.round(map.getZoom() * 10) / 10));
+
+    map.on('error', (e) => {
+      const src = e?.sourceId ? ` (${e.sourceId})` : '';
+      if (e?.error?.message) {
+        setOverlayError(`Map layer error${src}: ${e.error.message}`);
+      }
+    });
 
     map.on('load', () => {
       // 3D Extruded Buildings from OpenFreeMap
@@ -233,6 +242,9 @@ export default function UnifiedMapLibreMap({
       let camera;
       let renderer;
       let instMesh;
+      let cone;
+      let mat;
+      const dummy = new THREE.Object3D();
       const MAX_TREES = 1500;
       map.addLayer({
         id: 'threejs-trees-3d',
@@ -246,10 +258,10 @@ export default function UnifiedMapLibreMap({
           sun.position.set(120, -100, 220);
           scene.add(sun);
 
-          const cone = new THREE.ConeGeometry(0.45, 1.0, 7);
+          cone = new THREE.ConeGeometry(0.45, 1.0, 7);
           cone.rotateX(Math.PI / 2);
           cone.translate(0, 0, 0.5);
-          const mat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.75 });
+          mat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.75 });
           instMesh = new THREE.InstancedMesh(cone, mat, MAX_TREES);
           instMesh.count = 0;
           scene.add(instMesh);
@@ -257,12 +269,17 @@ export default function UnifiedMapLibreMap({
           renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
           renderer.autoClear = false;
         },
+        onRemove() {
+          cone?.dispose();
+          mat?.dispose();
+          instMesh?.dispose?.();
+          renderer?.dispose();
+        },
         render(gl, matrix) {
           const pts = threeTreesRef.current;
           if (!instMesh || !pts || pts.length === 0 || m.getPitch() < 10) return;
           const origin = maplibregl.MercatorCoordinate.fromLngLat([pts[0][0], pts[0][1]], 0);
           const scale = origin.meterInMercatorCoordinateUnits();
-          const dummy = new THREE.Object3D();
           const count = Math.min(MAX_TREES, pts.length);
           for (let i = 0; i < count; i += 1) {
             const [lng, lat, h = 8] = pts[i];
@@ -293,7 +310,7 @@ export default function UnifiedMapLibreMap({
         if (!feat) return;
         setSelectedFeature(feat.properties || {});
         if (feat.layer.id === 'projects-fill' && feat.properties?.id) {
-          const match = projects.find((p) => String(p.id) === String(feat.properties.id));
+          const match = projectsRef.current.find((p) => String(p.id) === String(feat.properties.id));
           if (match) onSelectProject?.(match);
         }
       });
@@ -302,7 +319,13 @@ export default function UnifiedMapLibreMap({
     });
 
     mapRef.current = map;
+    window.__RITAM_MAPLIBRE__ = map;
+    const ro = new ResizeObserver(() => {
+      map.resize();
+    });
+    ro.observe(containerRef.current);
     return () => {
+      ro.disconnect();
       map.remove();
       mapRef.current = null;
     };
@@ -510,39 +533,65 @@ export default function UnifiedMapLibreMap({
       <div style={{ position: 'absolute', top: 12, right: 12, zIndex: 20, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         <button
           type="button"
-          className="btn-secondary"
           onClick={() => setMode(mode === '2D' ? '3D' : '2D')}
           title="Switch 2D / 3D MapLibre Terrain"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '6px 10px',
+            borderRadius: 6,
+            fontSize: 11,
+            fontWeight: 700,
+            cursor: 'pointer',
+            border: mode === '3D' ? '1px solid #22c55e' : '1px solid rgba(148,163,184,0.35)',
+            background: mode === '3D' ? '#22c55e' : 'rgba(12,18,28,0.88)',
+            color: mode === '3D' ? '#052e16' : '#f1f5f9',
+          }}
         >
-          <Mountain size={14} style={{ marginRight: 4 }} />
-          {mode} Mode
+          <Mountain size={14} />
+          <span>{mode === '3D' ? '3D TERRAIN' : '2D MAP'}</span>
         </button>
 
         {selectedProject?.id && (
           <>
-            <button type="button" className="btn-secondary" onClick={handleLoadStacNdvi} disabled={loadingOverlay === 'ndvi'}>
-              <Satellite size={14} style={{ marginRight: 4 }} />
-              {loadingOverlay === 'ndvi' ? 'Loading NDVI...' : 'Sentinel-2 NDVI'}
+            <button
+              type="button"
+              onClick={handleLoadStacNdvi}
+              disabled={loadingOverlay === 'ndvi'}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600, cursor: 'pointer', border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(12,18,28,0.88)', color: '#f1f5f9' }}
+            >
+              <Satellite size={14} />
+              <span>{loadingOverlay === 'ndvi' ? 'Loading NDVI...' : 'Sentinel-2 NDVI'}</span>
             </button>
-            <button type="button" className="btn-secondary" onClick={handleLoadCanopy} disabled={loadingOverlay === 'canopy'}>
-              <Trees size={14} style={{ marginRight: 4 }} />
-              {loadingOverlay === 'canopy' ? 'Scanning 1m CHM...' : '1m Canopy 3D'}
+            <button
+              type="button"
+              onClick={handleLoadCanopy}
+              disabled={loadingOverlay === 'canopy'}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600, cursor: 'pointer', border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(12,18,28,0.88)', color: '#f1f5f9' }}
+            >
+              <Trees size={14} />
+              <span>{loadingOverlay === 'canopy' ? 'Scanning 1m CHM...' : '1m Canopy 3D'}</span>
             </button>
           </>
         )}
 
-        <button type="button" className="btn-secondary" onClick={() => setShowLayersPanel((v) => !v)}>
-          <Layers size={14} style={{ marginRight: 4 }} />
-          Layers
+        <button
+          type="button"
+          onClick={() => setShowLayersPanel((v) => !v)}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600, cursor: 'pointer', border: '1px solid rgba(148,163,184,0.35)', background: showLayersPanel ? '#334155' : 'rgba(12,18,28,0.88)', color: '#f1f5f9' }}
+        >
+          <Layers size={14} />
+          <span>Layers</span>
         </button>
       </div>
 
       {/* Bottom-Right Zoom & Fit India Controls */}
       <div style={{ position: 'absolute', bottom: 16, right: 12, zIndex: 20, display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <button type="button" className="btn-secondary" onClick={() => mapRef.current?.zoomIn()} aria-label="Zoom in"><Plus size={14} /></button>
-        <button type="button" className="btn-secondary" onClick={() => mapRef.current?.zoomOut()} aria-label="Zoom out"><Minus size={14} /></button>
-        <button type="button" className="btn-secondary" onClick={() => mapRef.current?.fitBounds(INDIA_BOUNDS, { padding: 24 })} title="Fit India"><Compass size={14} /></button>
-        <span style={{ fontSize: 10, textAlign: 'center', color: '#cbd5e1', background: 'rgba(15,23,42,0.8)', padding: '2px 4px', borderRadius: 4 }}>z{zoom}</span>
+        <button type="button" onClick={() => mapRef.current?.zoomIn()} aria-label="Zoom in" style={{ padding: 6, borderRadius: 6, border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(12,18,28,0.88)', color: '#f1f5f9', cursor: 'pointer' }}><Plus size={14} /></button>
+        <button type="button" onClick={() => mapRef.current?.zoomOut()} aria-label="Zoom out" style={{ padding: 6, borderRadius: 6, border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(12,18,28,0.88)', color: '#f1f5f9', cursor: 'pointer' }}><Minus size={14} /></button>
+        <button type="button" onClick={() => mapRef.current?.fitBounds(INDIA_BOUNDS, { padding: 24 })} title="Fit India" style={{ padding: 6, borderRadius: 6, border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(12,18,28,0.88)', color: '#f1f5f9', cursor: 'pointer' }}><Compass size={14} /></button>
+        <span style={{ fontSize: 10, textAlign: 'center', color: '#cbd5e1', background: 'rgba(15,23,42,0.85)', padding: '2px 4px', borderRadius: 4 }}>z{zoom}</span>
       </div>
 
       {/* Centralized Layer Manager & 3D Terrain Drawer */}
@@ -630,9 +679,14 @@ export default function UnifiedMapLibreMap({
       )}
 
       {/* Status / Feature Metadata & Provenance Card */}
-      {(stacNdvi || canopyData || selectedFeature || overlayError) && (
+      {(stacNdvi || canopyData || selectedFeature || overlayError || mapContext?.risk_assessments?.length > 0) && (
         <div style={{ position: 'absolute', bottom: 48, left: 12, maxWidth: 340, zIndex: 20, background: 'rgba(12,18,28,0.92)', color: '#f1f5f9', border: '1px solid rgba(148,163,184,0.28)', borderRadius: 8, padding: 10, fontSize: 11 }}>
           {overlayError && <div style={{ color: '#fca5a5', marginBottom: 4 }}>{overlayError}</div>}
+          {mapContext?.risk_assessments?.[0] && (
+            <div style={{ marginBottom: 4 }}>
+              <strong>Risk Intelligence:</strong> {mapContext.risk_assessments[0].risk_category} (Score {mapContext.risk_assessments[0].overall_risk_score}) · <span style={{ color: '#fbbf24' }}>AI Estimate</span>
+            </div>
+          )}
           {stacNdvi && (
             <div style={{ marginBottom: 4 }}>
               <strong>Sentinel-2 NDVI:</strong> {stacNdvi.date} · Cloud {Math.round(stacNdvi.cloud_cover_pct || 0)}% · Mean NDVI {stacNdvi.mean_ndvi}

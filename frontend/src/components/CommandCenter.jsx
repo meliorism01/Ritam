@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowRight } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, Layers, Mountain } from 'lucide-react';
 import SpatialMap from './SpatialMap';
 
 export default function CommandCenter({
@@ -13,6 +13,7 @@ export default function CommandCenter({
   trueColorOverlayOpacity,
   onNavigateTab
 }) {
+  const [mapMode, setMapMode] = useState('2D');
   return (
     <div style={{
       width: '100%',
@@ -42,22 +43,72 @@ export default function CommandCenter({
           </span>
         </div>
 
-        {selectedProject && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Focused Site:</span>
-            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
-              {selectedProject.name}
-            </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{
+            display: 'inline-flex',
+            border: '1px solid var(--border-strong)',
+            borderRadius: '6px',
+            overflow: 'hidden',
+            backgroundColor: '#fff'
+          }}>
             <button
-              onClick={() => onNavigateTab?.('satellite')}
-              className="btn-editorial-primary"
-              style={{ padding: '6px 16px', fontSize: '11px' }}
+              type="button"
+              onClick={() => setMapMode('2D')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 12px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                border: 'none',
+                cursor: 'pointer',
+                backgroundColor: mapMode === '2D' ? 'var(--color-forest)' : 'transparent',
+                color: mapMode === '2D' ? '#fff' : 'var(--text-secondary)'
+              }}
             >
-              <span>Inspect NDVI</span>
-              <ArrowRight size={12} />
+              <Layers size={13} />
+              <span>2D MAP</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMapMode('3D')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 12px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                border: 'none',
+                borderLeft: '1px solid var(--border-strong)',
+                cursor: 'pointer',
+                backgroundColor: mapMode === '3D' ? 'var(--color-forest)' : 'transparent',
+                color: mapMode === '3D' ? '#fff' : 'var(--text-secondary)'
+              }}
+            >
+              <Mountain size={13} />
+              <span>3D TERRAIN</span>
             </button>
           </div>
-        )}
+
+          {selectedProject && (
+            <>
+              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Focused Site:</span>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                {selectedProject.name}
+              </span>
+              <button
+                onClick={() => onNavigateTab?.('satellite')}
+                className="btn-editorial-primary"
+                style={{ padding: '6px 16px', fontSize: '11px' }}
+              >
+                <span>Inspect NDVI</span>
+                <ArrowRight size={12} />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Main Map Workspace (Dominant Component) */}
@@ -79,6 +130,8 @@ export default function CommandCenter({
             showSentinel2Overlay={showSentinel2Overlay}
             sentinel2OverlayOpacity={sentinel2OverlayOpacity}
             trueColorOverlayOpacity={trueColorOverlayOpacity}
+            mode={mapMode}
+            setMode={setMapMode}
           />
         </div>
 

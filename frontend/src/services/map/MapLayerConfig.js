@@ -36,7 +36,7 @@ export const BASEMAP_PROVIDERS = {
 
 export const TERRAIN_DEM_SOURCE = {
   type: 'raster-dem',
-  tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{y}/{x}.png'],
+  tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
   encoding: 'terrarium',
   tileSize: 256,
   maxzoom: 14,
