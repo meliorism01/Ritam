@@ -12,7 +12,7 @@
 ![Three.js](https://img.shields.io/badge/Three.js-0.147.0-000000?style=for-the-badge&logo=threedotjs)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python)
 
-[Architecture](docs/ARCHITECTURE.md) • [Start Guide](docs/START_GUIDE.md) • [API Reference](docs/API_REFERENCE.md) • [Database Schema](docs/DATABASE_SCHEMA.md) • [Testing](docs/TESTING.md) • [Known Limitations](docs/KNOWN_LIMITATIONS.md)
+[Architecture](docs/architecture.md) • [Start Guide](docs/START_GUIDE.md) • [API Reference](docs/API_REFERENCE.md) • [Database Schema](docs/DATABASE_SCHEMA.md) • [Testing](docs/TESTING.md) • [Known Limitations](docs/KNOWN_LIMITATIONS.md)
 
 </div>
 
@@ -99,7 +99,7 @@ Detailed AI documentation: [docs/AI_ML_ARCHITECTURE.md](docs/AI_ML_ARCHITECTURE.
 
 ## 7. System Architecture
 
-Detailed architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+Detailed architecture: [docs/architecture.md](docs/architecture.md)
 
 ```mermaid
 flowchart LR
