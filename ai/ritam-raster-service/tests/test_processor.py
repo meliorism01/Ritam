@@ -106,3 +106,22 @@ def test_change_detection_decline_gain_stable_and_ndwi():
     assert res["water_metrics"] is not None
     assert len(res["change_zones"]) >= 2
     assert len(res["output_change_geotiff_b64"]) > 0
+
+
+def test_sentinel2_baseline_04_offset_clamping_and_chm_peaks():
+    from app.stac_and_canopy import compute_sentinel2_ndvi_from_bands, detect_chm_local_maxima
+
+    red_raw = np.array([[500, 400, 1200], [3000, 800, 200]], dtype=np.uint16)
+    nir_raw = np.array([[500, 600, 4500], [3500, 1500, 100]], dtype=np.uint16)
+    ndvi, valid, stats = compute_sentinel2_ndvi_from_bands(red_raw, nir_raw, processing_baseline="05.00")
+
+    assert np.all(ndvi >= -1.0) and np.all(ndvi <= 1.0)
+    assert -1.0 <= stats["mean"] <= 1.0
+    assert -1.0 <= stats["min"] <= stats["max"] <= 1.0
+
+    chm = np.zeros((32, 32), dtype=np.float32)
+    chm[10, 10] = 14.5
+    chm[22, 22] = 9.2
+    rows, cols, heights = detect_chm_local_maxima(chm, min_h=3.0)
+    assert len(heights) == 2
+    assert {round(float(x), 1) for x in heights} == {9.2, 14.5}

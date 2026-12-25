@@ -6,6 +6,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from app.processor import compute_change_detection, compute_ndvi_stats, process_geotiff_bytes, validate_crs
+from app.stac_and_canopy import fetch_stac_ndvi_overlay, scan_canopy_height
 
 app = FastAPI(title="RITAM Raster Processing Service", version="1.0.0")
 
@@ -41,6 +42,35 @@ def process_ndvi(req: NdviProcessRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/stac/ndvi")
+def stac_ndvi(
+    lat: float,
+    lon: float,
+    radius_m: float = 2000.0,
+    max_cloud_cover: float = 20.0,
+    days_back: int = 120,
+    target_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    try:
+        return fetch_stac_ndvi_overlay(lat, lon, radius_m, max_cloud_cover, days_back, target_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"STAC NDVI request failed: {type(exc).__name__}")
+
+
+@app.get("/canopy/scan")
+def canopy_scan(lat: float, lon: float, radius_m: float = 500.0, min_h: float = 3.0) -> Dict[str, Any]:
+    try:
+        return scan_canopy_height(lat, lon, radius_m=radius_m, min_h=min_h)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Canopy scan failed: {type(exc).__name__}")
+
+
 @app.post("/process/geotiff")
 async def process_geotiff(
     file: UploadFile = File(...),
@@ -53,6 +83,35 @@ async def process_geotiff(
         return stats
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/stac/ndvi")
+def stac_ndvi(
+    lat: float,
+    lon: float,
+    radius_m: float = 2000.0,
+    max_cloud_cover: float = 20.0,
+    days_back: int = 120,
+    target_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    try:
+        return fetch_stac_ndvi_overlay(lat, lon, radius_m, max_cloud_cover, days_back, target_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"STAC NDVI request failed: {type(exc).__name__}")
+
+
+@app.get("/canopy/scan")
+def canopy_scan(lat: float, lon: float, radius_m: float = 500.0, min_h: float = 3.0) -> Dict[str, Any]:
+    try:
+        return scan_canopy_height(lat, lon, radius_m=radius_m, min_h=min_h)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Canopy scan failed: {type(exc).__name__}")
 
 
 @app.post("/process/change-detection")
@@ -76,3 +135,32 @@ async def process_change_detection(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/stac/ndvi")
+def stac_ndvi(
+    lat: float,
+    lon: float,
+    radius_m: float = 2000.0,
+    max_cloud_cover: float = 20.0,
+    days_back: int = 120,
+    target_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    try:
+        return fetch_stac_ndvi_overlay(lat, lon, radius_m, max_cloud_cover, days_back, target_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"STAC NDVI request failed: {type(exc).__name__}")
+
+
+@app.get("/canopy/scan")
+def canopy_scan(lat: float, lon: float, radius_m: float = 500.0, min_h: float = 3.0) -> Dict[str, Any]:
+    try:
+        return scan_canopy_height(lat, lon, radius_m=radius_m, min_h=min_h)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Canopy scan failed: {type(exc).__name__}")
