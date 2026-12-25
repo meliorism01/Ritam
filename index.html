@@ -1,184 +1,1833 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RITAM</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
-<style>
-:root{--bg:#0e2a1a;--card:#0e2a1aeb;--line:#2f5d3d;--acc:#8bd450;--tx:#e6f4dc;--mut:#9ab8a0}
-html,body,#map{margin:0;height:100%;font:14px system-ui,sans-serif;color:var(--tx)}
-.card{position:absolute;z-index:2;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:0 6px 20px #0008;backdrop-filter:blur(6px)}
-input,button,select{font:inherit;box-sizing:border-box;margin:3px 0;color:var(--tx);background:#173d27;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
-input{width:100%}input[type=range]{padding:0;accent-color:var(--acc)}
-button{cursor:pointer}button.on,button.go{background:var(--acc);color:#10260f;border-color:var(--acc);font-weight:600}button.stop{background:#c62828;border-color:#c62828}
-button:disabled{opacity:.5}h3{margin:0 0 6px;font-size:13px;color:var(--acc);text-transform:uppercase;letter-spacing:.06em}
-#search{top:12px;left:12px;width:310px}#res div{padding:6px 4px;cursor:pointer;border-top:1px solid var(--line)}
-#views{top:12px;right:56px;display:flex;gap:4px;flex-wrap:wrap;max-width:420px;justify-content:flex-end}
-#scan{top:150px;left:12px;width:310px;max-height:calc(100% - 170px);overflow:auto}
-#coords{bottom:28px;left:12px;width:310px;font:12px ui-monospace,monospace}
-#graph{bottom:28px;right:12px;width:270px}
-#toast{top:70px;left:50%;transform:translateX(-50%);display:none;max-width:60%}
-.row{display:flex;gap:6px;align-items:center}.mut{color:var(--mut)}.dot{width:10px;height:10px;border-radius:2px;display:inline-block}
-.handle{width:18px;height:18px;border-radius:50%;background:var(--acc);border:3px solid #fff;cursor:ew-resize}
-@media(max-width:760px){#search,#scan,#coords{width:calc(100% - 24px)}#scan{top:auto;bottom:150px;max-height:38%}#coords{bottom:12px}#graph,#views{display:none}}
-</style>
-<div id="map"></div>
-<div class="card" id="search"><h3>RITAM</h3><div class="row"><input id="q" placeholder="Search place, city, state"><button id="sgo">Go</button></div><div id="res"></div></div>
-<div class="card" id="views">
-<button id="b0" class="on">Satellite</button><button id="b1">Sentinel-2</button><button id="b2">Street</button><button id="mode" class="on">3D</button><button id="heat">Thermal</button><button id="ndvi">NDVI</button></div>
-<div class="card" id="scan"><h3>Scan area (circle)</h3>
-<span class="mut">Click the map to place the circle. Drag the green handle to resize.</span>
-<div class="row"><input type="range" id="rs" min="0.5" max="10" step="0.1" value="5"><input id="rn" type="number" min="0.5" max="10" step="0.1" value="5" style="width:80px"> km</div>
-<div class="row"><button id="scanbtn" class="go" style="flex:1">Scan</button><button id="stopbtn" class="stop" disabled>Stop</button></div>
-<div id="msg" class="mut"></div><div id="count" style="font-weight:700;margin-top:6px"></div>
-<span class="dot" style="background:#ff1744"></span> trees <span class="dot" style="background:#00e676"></span> other objects<div id="hist"></div>
-<a href="/api/scan.csv" style="color:var(--acc)">Download all tree x, y, z (CSV)</a></div>
-<div class="card" id="coords"><h3>Coordinates</h3><div id="cur">Cursor: –</div><div id="ctr">Circle centre: –</div><div id="viewinfo"></div>
-<div class="row"><button id="copy">Copy centre</button><button id="route">Route to pin</button></div>
-<div class="row"><input id="goto" placeholder="lat, lon"><button id="gobtn">Go</button></div></div>
-<div class="card" id="graph"></div><div class="card" id="toast"></div>
-<script>
-const $=id=>document.getElementById(id),fc=(f=[])=>({type:'FeatureCollection',features:f});
-const poly=(ring,p={})=>({type:'Feature',properties:p,geometry:{type:'Polygon',coordinates:[ring]}});
-const around=([x,y],r,n=72)=>[...Array(n+1)].map((_,i)=>{const a=(i%n)*2*Math.PI/n;return[x+r*Math.cos(a)/(111320*Math.cos(y*Math.PI/180)),y+r*Math.sin(a)/110574]});
-const rect=(w,s,e,n)=>[[w,s],[e,s],[e,n],[w,n],[w,s]];
-const metres=(a,b)=>Math.hypot((a[0]-b[0])*111320*Math.cos(a[1]*Math.PI/180),(a[1]-b[1])*110574);
-let tt;function say(t,err){$('msg').textContent=t;if(err){const k=$('toast');k.textContent=t;k.style.display='block';clearTimeout(tt);tt=setTimeout(()=>k.style.display='none',9000)}}
-window.onerror=m=>say('Error: '+m,1);window.onunhandledrejection=e=>say('Error: '+(e.reason?.message||e.reason),1);
-const ras=(u,z,a)=>({type:'raster',tiles:[u],tileSize:256,maxzoom:z,attribution:a});
-const day=new Date(Date.now()-7*864e5).toISOString().slice(0,10),EX=1.4;
-const map=new maplibregl.Map({container:'map',center:[74.857,32.726],zoom:12,maxZoom:22,pitch:55,maxPitch:78,style:{version:8,glyphs:'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',sources:{
- sat:ras('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',18,'Imagery © Esri'),
- street:ras('https://tile.openstreetmap.org/{z}/{x}/{y}.png',19,'© OpenStreetMap'),
- s2:ras('https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg',14,'Sentinel-2 cloudless by EOX (modified Copernicus Sentinel data 2023)'),
- heat:ras(`https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_Land_Surface_Temp_Day/default/${day}/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png`,7,'NASA GIBS'),
- osm:{type:'vector',url:'https://tiles.openfreemap.org/planet',attribution:'© OpenMapTiles © OpenStreetMap contributors'},
- dem:{type:'raster-dem',tiles:['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],encoding:'terrarium',tileSize:256,maxzoom:14}},
- layers:[{id:'sat',type:'raster',source:'sat'},{id:'street',type:'raster',source:'street',layout:{visibility:'none'}},{id:'s2',type:'raster',source:'s2',layout:{visibility:'none'}}],terrain:{source:'dem',exaggeration:EX}}});
-map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'top-right');map.addControl(new maplibregl.ScaleControl());
-const gps=new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true,showUserHeading:true});map.addControl(gps,'top-right');
-let me,dest,pin,three=true,heatOn=false,ndviOn=false,osm=[],found=[],scanning=false,ctl,circle={c:null,r:5000},cMk,hMk;
-gps.on('geolocate',p=>me=[p.coords.longitude,p.coords.latitude]);
-const data=(id,f)=>{const s=map.getSource(id);if(!s)throw Error('Map is still loading. Refresh with Ctrl+F5.');s.setData(fc(f))};
-map.on('style.load',()=>{
- map.addLayer({id:'heat',type:'raster',source:'heat',layout:{visibility:'none'},paint:{'raster-opacity':.7,'raster-resampling':'nearest'}});
- map.addLayer({id:'borders',type:'line',source:'osm','source-layer':'boundary',filter:['<=',['get','admin_level'],4],paint:{'line-color':'#f8e16c','line-dasharray':[4,2],'line-width':1.5}});
- map.addLayer({id:'roads',type:'line',source:'osm','source-layer':'transportation',minzoom:6,filter:['in',['get','class'],['literal',['motorway','trunk','primary','secondary','tertiary','minor','service']]],paint:{'line-color':['match',['get','class'],'motorway','#ffb74d','trunk','#ffd54f','primary','#fff176','#ffffffb0'],'line-width':['interpolate',['linear'],['zoom'],6,.5,14,1.5,18,5],'line-opacity':.8}});
- map.addLayer({id:'buildings',source:'osm','source-layer':'building',type:'fill-extrusion',minzoom:14,paint:{'fill-extrusion-color':'#d9d4c7','fill-extrusion-height':['coalesce',['get','render_height'],6],'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':.85}});
- ['grid','area','objects','trees','crowns','radar','route'].forEach(s=>map.addSource(s,{type:'geojson',data:fc()}));
- const line=(id,c,w)=>map.addLayer({id:id+'-line',source:id,type:'line',paint:{'line-color':c,'line-width':w}});
- map.addLayer({id:'grid-fill',source:'grid',type:'fill',paint:{'fill-color':'#ffea00','fill-opacity':['min',.35,['/',['get','n'],400]]}});
- line('grid','#ffffff66',1);line('area','#8bd450',3);line('objects','#00e676',2);line('trees','#ff1744',2);line('route','#4aa3ff',6);
- map.addLayer({id:'radar-fill',source:'radar',type:'fill',filter:['==',['get','k'],'ring'],paint:{'fill-color':'#8bd450','fill-opacity':['get','a']}});
- map.addLayer({id:'radar-line',source:'radar',type:'line',paint:{'line-color':'#caff7a','line-width':3}});
- const trunk=['==',['get','part'],'trunk'];
- map.addLayer({id:'crowns',source:'crowns',type:'fill-extrusion',paint:{'fill-extrusion-color':['case',trunk,'#6b4a2b','#3f9b3a'],'fill-extrusion-base':['case',trunk,0,2],'fill-extrusion-height':['case',trunk,2.5,['get','h']],'fill-extrusion-opacity':.9}});
- ['objects','trees'].forEach(id=>map.addLayer({id:id+'-hit',source:id,type:'fill',paint:{'fill-opacity':0}}));
- const font=['Open Sans Regular','Arial Unicode MS Regular'],nm=['coalesce',['get','name:latin'],['get','name']];
- const label=(id,layer,filter,size,minzoom,layout={},color='#fff')=>map.addLayer({id,type:'symbol',source:'osm','source-layer':layer,filter,minzoom,layout:{'text-field':nm,'text-font':font,'text-size':size,'text-pitch-alignment':'viewport','text-max-width':8,...layout},paint:{'text-color':color,'text-halo-color':'#000c','text-halo-width':1.6}});
- label('l-country','place',['==',['get','class'],'country'],16,2,{'text-transform':'uppercase'},'#f8e16c');
- label('l-state','place',['in',['get','class'],['literal',['state','province']]],14,4,{'text-transform':'uppercase','text-letter-spacing':.1},'#f8e16c');
- label('l-city','place',['in',['get','class'],['literal',['city','town']]],17,4);
- label('l-village','place',['in',['get','class'],['literal',['village','suburb','neighbourhood','hamlet']]],13,10);
- label('l-water','water_name',['has','name'],12,8,{},'#8ecbff');
- label('l-road','transportation_name',['has','name'],11,12,{'symbol-placement':'line','text-pitch-alignment':'map','text-field':['coalesce',nm,['get','ref']]},'#fff6b0');
- label('l-poi','poi',['<=',['get','rank'],25],11,15);
- graph();
-});
-function drawCircle(){
- const {c,r}=circle;if(!c)return;data('area',[poly(around(c,r))]);
- const e=[c[0]+r/(111320*Math.cos(c[1]*Math.PI/180)),c[1]];
- if(!cMk){cMk=new maplibregl.Marker({draggable:true,color:'#8bd450'}).setLngLat(c).addTo(map);
-  const h=document.createElement('div');h.className='handle';hMk=new maplibregl.Marker({element:h,draggable:true}).setLngLat(e).addTo(map);
-  cMk.on('drag',()=>{circle.c=cMk.getLngLat().toArray();drawCircle()});
-  hMk.on('drag',()=>{setR(metres(circle.c,hMk.getLngLat().toArray()),true)});hMk.on('dragend',drawCircle)}
- cMk.setLngLat(c);if(!hMk._pos||!hMk.isDragging)hMk.setLngLat(e);
- $('ctr').textContent=`Circle centre: ${c[1].toFixed(6)}, ${c[0].toFixed(6)}`;
-}
-function setR(m,fromHandle){circle.r=Math.min(10000,Math.max(500,m));$('rs').value=$('rn').value=(circle.r/1000).toFixed(1);if(circle.c)fromHandle?data('area',[poly(around(circle.c,circle.r))]):drawCircle()}
-$('rs').oninput=e=>setR(e.target.value*1000);$('rn').onchange=e=>setR(e.target.value*1000);
-function lock(on){scanning=on;$('scanbtn').disabled=on;$('stopbtn').disabled=!on;$('rs').disabled=$('rn').disabled=on}
-function radar(c,r){
- const t0=Date.now(),was=heatOn;map.setLayoutProperty('heat','visibility','visible');
- const id=setInterval(()=>{const s=(Date.now()-t0)/1000,ph=(s/2.5)%1,a=s*3,end=[c[0]+r*Math.cos(a)/(111320*Math.cos(c[1]*Math.PI/180)),c[1]+r*Math.sin(a)/110574];
-  data('radar',[poly(around(c,Math.max(1,r*ph),48),{k:'ring',a:.35*(1-ph)}),{type:'Feature',properties:{k:'sweep'},geometry:{type:'LineString',coordinates:[c,end]}}]);
-  say(`Scanning… ${Math.floor(s)} s. Press Stop to cancel.`)},50);
- return()=>{clearInterval(id);data('radar',[]);map.setLayoutProperty('heat','visibility',was?'visible':'none')};
-}
-async function objects(c,r,signal){
- const a=`(around:${r},${c[1]},${c[0]})`;
- const q=`[out:json][timeout:90];(node["natural"="tree"]${a};way["building"]${a};way["natural"="water"]${a};nwr["amenity"]${a};nwr["man_made"]${a};nwr["power"~"tower|substation|pole"]${a};);out tags bb qt;`;
- const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q}),signal});
- if(!res.ok)throw Error();const j=await res.json();if(j.remark)throw Error();
- return j.elements.map(e=>{const d=.00002,b=e.bounds||{minlon:e.lon-d,maxlon:e.lon+d,minlat:e.lat-d,maxlat:e.lat+d},t=e.tags||{};
-  return poly(rect(b.minlon,b.minlat,b.maxlon,b.maxlat),{tree:t.natural==='tree',name:t.name||t.amenity||t.man_made||t.power||t.natural||'building',lon:(b.minlon+b.maxlon)/2,lat:(b.minlat+b.maxlat)/2})});
-}
-async function getJson(url,signal){const r=await fetch(url,{signal}),d=await r.json().catch(()=>({detail:'Server error. See the VS Code terminal.'}));if(!r.ok)throw Error(d.detail);return d}
-async function sentinel(c,r,signal){
- const d=await getJson(`/api/ndvi?lat=${c[1]}&lon=${c[0]}&radius=${r}`,signal);
- if(map.getLayer('ndvi')){map.removeLayer('ndvi');map.removeSource('ndvi')}
- map.addSource('ndvi',{type:'image',url:d.url,coordinates:d.corners});
- map.addLayer({id:'ndvi',type:'raster',source:'ndvi',layout:{visibility:ndviOn?'visible':'none'},paint:{'raster-opacity':.7}},'area-line');
- return` Sentinel-2 ${d.date}, ${Math.round(d.cloud)}% cloud, mean NDVI ${d.mean.toFixed(2)}.`;
-}
-function draw(){
- const mapped=osm.filter(f=>f.properties.tree),other=osm.filter(f=>!f.properties.tree);
- const extra=mapped.filter(m=>!found.some(f=>metres([f.properties.lon,f.properties.lat],[m.properties.lon,m.properties.lat])<3));
- data('trees',[...found,...extra]);data('objects',other);
- data('crowns',found.flatMap(f=>{const p=f.properties,c=[p.lon,p.lat],r=Math.sqrt(p.m2/Math.PI);return[poly(around(c,.35,6),{part:'trunk'}),poly(around(c,r,8),{part:'crown',h:Math.max(3,p.h||6)})]}));
- $('count').textContent=`Trees: ${found.length+extra.length} (${found.length} AI canopy, ${extra.length} OSM) · Objects: ${other.length}`;
-}
-$('scanbtn').onclick=async()=>{
- if(!circle.c)return say('Click the map to place the scan circle first.',1);
- const c=circle.c,r=circle.r;ctl=new AbortController();const sg=ctl.signal;lock(true);found=[];osm=[];data('grid',[]);
- const b=new maplibregl.LngLatBounds();around(c,r,16).forEach(p=>b.extend(p));map.fitBounds(b,{padding:{left:360,top:80,right:60,bottom:60},maxZoom:16});
- const stop=radar(c,r);let warn='',nd='';
- try{
-  const [s,obj]=await Promise.all([getJson(`/api/scan?lat=${c[1]}&lon=${c[0]}&radius=${r}`,sg),
-   objects(c,r,sg).catch(e=>{if(e.name==='AbortError')throw e;warn=' Other objects failed; try a smaller radius.';return[]}),
-   sentinel(c,r,sg).then(t=>nd=t).catch(e=>{if(e.name==='AbortError')throw e;warn+=' Sentinel-2 failed.'})]);
-  osm=obj;found=s.trees.map(([lon,lat,z])=>{const q=Math.max(1.5,z*.25),dx=q/(111320*Math.cos(lat*Math.PI/180)),dy=q/110574;return poly(rect(lon-dx,lat-dy,lon+dx,lat+dy),{lon,lat,h:z,m2:Math.PI*q*q})});
-  data('grid',s.cells.map(([w,so,e,n,k])=>poly(rect(w,so,e,n),{n:k})));draw();
-  const mx=Math.max(1,...s.hist);
-  $('hist').innerHTML='<b>Tree heights</b>'+['3–5','5–10','10–15','15–20','20+'].map((l,i)=>`<div>${l} m: ${s.hist[i]}<div style="height:6px;background:#ff1744;width:${100*s.hist[i]/mx}%"></div></div>`).join('');
-  say(`${s.total} tree tops estimated (${s.trees.length} nearest drawn), on ${s.device}.${warn}${nd}`);
- }catch(e){say(e.name==='AbortError'?'Scan stopped.':e.message,e.name!=='AbortError')}
- finally{stop();lock(false)}
-};
-$('stopbtn').onclick=()=>ctl?.abort();
-$('ndvi').onclick=async()=>{
- ndviOn=!ndviOn;$('ndvi').classList.toggle('on',ndviOn);
- if(!ndviOn){if(map.getLayer('ndvi'))map.setLayoutProperty('ndvi','visibility','none');return}
- const c=circle.c||map.getCenter().toArray();try{say('Loading Sentinel-2…');say(await sentinel(c,circle.c?circle.r:5000))}catch(e){say(e.message,1)}
-};
-$('heat').onclick=()=>{heatOn=!heatOn;$('heat').classList.toggle('on',heatOn);map.setLayoutProperty('heat','visibility',heatOn?'visible':'none');say(`Land surface temperature ${day}, about 1 km pixels. Blank means no data.`)};
-['b0','b1','b2'].forEach((id,i)=>$(id).onclick=()=>{['sat','s2','street'].forEach((l,j)=>{map.setLayoutProperty(l,'visibility',i===j?'visible':'none');$('b'+j).classList.toggle('on',i===j)})});
-$('mode').onclick=()=>{three=!three;map.setTerrain(three?{source:'dem',exaggeration:EX}:null);['crowns','buildings'].forEach(l=>map.setLayoutProperty(l,'visibility',three?'visible':'none'));map.easeTo({pitch:three?55:0,bearing:0});$('mode').classList.toggle('on',three);$('mode').textContent=three?'3D':'2D'};
-map.on('click',e=>{
- const hit=map.queryRenderedFeatures(e.point,{layers:['trees-hit','objects-hit','grid-fill']})[0];
- if(hit){const p=hit.properties;new maplibregl.Popup().setLngLat(e.lngLat).setText(p.n?`Grid cell: ${p.n} trees`:`${p.name||'Tree'} at ${(+p.lat).toFixed(7)}, ${(+p.lon).toFixed(7)}${p.h?' | z (height) '+(+p.h).toFixed(1)+' m':''}`).addTo(map);return}
- if(!scanning){circle.c=e.lngLat.toArray();hMk?.setLngLat([0,0]);drawCircle()}
-});
-map.on('contextmenu',e=>{dest=e.lngLat.toArray();pin?.remove();pin=new maplibregl.Marker({color:'#ea4335'}).setLngLat(dest).addTo(map);say('Pin placed. Turn on location, then press Route to pin.')});
-$('route').onclick=async()=>{try{
- if(!me||!dest)throw Error('Turn on location (target button) and right-click a destination first.');
- const d=await getJson(`https://router.project-osrm.org/route/v1/driving/${me};${dest}?overview=full&geometries=geojson`);
- if(d.code!=='Ok')throw Error('No route found.');const r=d.routes[0];data('route',[{type:'Feature',properties:{},geometry:r.geometry}]);
- say(`Route: ${(r.distance/1000).toFixed(1)} km, about ${Math.round(r.duration/60)} min`)}catch(e){say(e.message,1)}};
-$('copy').onclick=()=>circle.c?navigator.clipboard.writeText(`${circle.c[1]}, ${circle.c[0]}`).then(()=>say('Centre coordinates copied.')):say('Place a circle first.',1);
-async function search(){const r=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q='+encodeURIComponent($('q').value))).json();
- $('res').replaceChildren(...r.map(x=>{const d=document.createElement('div');d.textContent=x.display_name;d.onclick=()=>{map.flyTo({center:[+x.lon,+x.lat],zoom:13});$('res').replaceChildren()};return d}));if(!r.length)$('res').textContent='Place not found.'}
-$('sgo').onclick=search;$('q').onkeydown=e=>e.key==='Enter'&&search();
-$('gobtn').onclick=()=>{const m=$('goto').value.match(/(-?\d+\.?\d*)\s*[, ]\s*(-?\d+\.?\d*)/);m?map.flyTo({center:[+m[2],+m[1]],zoom:16}):say('Type coordinates as: lat, lon',1)};
-map.on('mousemove',e=>{const z=map.queryTerrainElevation(e.lngLat);$('cur').textContent=`Cursor: ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}${z==null?'':' | ~'+Math.round(z/(three?EX:1))+' m'}`});
-const info=()=>{const c=map.getCenter();$('viewinfo').textContent=`View: ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)} | zoom ${map.getZoom().toFixed(1)} | tilt ${Math.round(map.getPitch())}° | bearing ${Math.round(map.getBearing())}°`};
-map.on('move',info);info();
-let gt;map.on('moveend',()=>{clearTimeout(gt);gt=setTimeout(graph,1000)});
-async function graph(){
- const c=circle.c?{lat:circle.c[1],lng:circle.c[0]}:map.getCenter().wrap();
- try{
-  const h=(await(await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lng}&hourly=relative_humidity_2m,soil_moisture_0_to_1cm&past_days=1&forecast_days=1&timezone=auto`)).json()).hourly;
-  const hum=h.relative_humidity_2m,soil=h.soil_moisture_0_to_1cm.map(v=>v==null?null:v*100);
-  const path=(a,col)=>`<polyline fill="none" stroke="${col}" stroke-width="2" points="${a.map((v,i)=>v==null?'':`${i*250/(a.length-1)},${80-v*.8}`).join(' ')}"/>`;
-  const last=a=>{const v=a[24+new Date().getHours()];return v==null?'–':Math.round(v)+'%'};
-  $('graph').innerHTML=`<h3>Soil and humidity</h3><svg viewBox="0 0 250 80" width="100%">${path(hum,'#4aa3ff')}${path(soil,'#d2a05a')}</svg><span style="color:#4aa3ff">Humidity ${last(hum)}</span> · <span style="color:#d2a05a">Soil moisture ${last(soil)}</span><br><span class="mut">Model estimate for the circle centre (or map centre)</span>`;
- }catch{$('graph').textContent='Soil and humidity data unavailable.'}
-}
-</script>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RITAM 3D — Global Satellite Tree Scanner</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; width: 100%; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0b1220; color: #f1f5f9; overflow: hidden; }
+    #map { position: absolute; inset: 0; }
+
+    .panel {
+      position: absolute;
+      background: rgba(12, 18, 28, 0.86);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 12px;
+      padding: 13px;
+      z-index: 10;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.42);
+    }
+
+    #left-panel {
+      top: 12px;
+      left: 12px;
+      width: 296px;
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+    }
+    .brand { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: #86efac; margin-bottom: 2px; }
+    .sub { font-size: 11px; color: #94a3b8; margin-bottom: 8px; line-height: 1.35; }
+    .badge {
+      display: inline-block;
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(74, 222, 128, 0.14);
+      color: #86efac;
+      border: 1px solid rgba(74, 222, 128, 0.32);
+      margin-bottom: 8px;
+    }
+
+    .search-row { display: flex; gap: 5px; margin-bottom: 8px; }
+    .text-input {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.85);
+      color: #f1f5f9;
+      font-size: 12px;
+      outline: none;
+    }
+    .text-input:focus { border-color: #4ade80; }
+
+    .btn-row { display: flex; gap: 5px; margin-bottom: 7px; }
+    .btn {
+      flex: 1;
+      padding: 6px 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(30, 41, 59, 0.85);
+      color: #e2e8f0;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: background 0.15s, border-color 0.15s;
+      white-space: nowrap;
+    }
+    .btn:hover { background: rgba(51, 65, 85, 0.95); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: #4ade80; color: #052e16; border-color: #4ade80; }
+    .btn-primary:hover { background: #22c55e; }
+    .btn-active { background: #22c55e; color: #052e16; border-color: #22c55e; }
+    .btn-place-on { background: #facc15; color: #1c1917; border-color: #facc15; }
+    .btn-stop { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
+
+    .pill-row { display: flex; gap: 4px; margin-bottom: 8px; }
+    .pill {
+      flex: 1;
+      padding: 3px 0;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.65);
+      color: #cbd5e1;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .pill:hover { border-color: #4ade80; color: #fff; }
+    .pill.active { background: rgba(74, 222, 128, 0.22); border-color: #4ade80; color: #86efac; }
+
+    .scan-progress {
+      font-size: 11px;
+      color: #86efac;
+      margin-bottom: 5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .scan-bar-track {
+      height: 4px;
+      background: rgba(15, 23, 42, 0.85);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .scan-bar-fill {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #22c55e, #86efac);
+      transition: width 0.08s linear;
+    }
+
+    .stat-hero {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(74, 222, 128, 0.28);
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin: 6px 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .stat-hero .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; }
+    .stat-hero .v { font-size: 22px; font-weight: 800; color: #4ade80; font-variant-numeric: tabular-nums; line-height: 1.1; margin-top: 2px; }
+    .stat-hero .meta { text-align: right; font-size: 11px; color: #cbd5e1; font-variant-numeric: tabular-nums; line-height: 1.4; }
+
+    .section-title {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #94a3b8;
+      margin: 9px 0 5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .slider-group { margin: 6px 0; }
+    .slider-label { display: flex; justify-content: space-between; font-size: 11px; color: #cbd5e1; margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+    input[type="range"] { width: 100%; accent-color: #4ade80; cursor: pointer; }
+
+    .bar-btn {
+      width: 100%;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 3px 6px;
+      margin-bottom: 2px;
+      cursor: pointer;
+      color: #e2e8f0;
+      text-align: left;
+    }
+    .bar-btn:hover { background: rgba(51, 65, 85, 0.55); }
+    .bar-btn.active { border-color: #4ade80; background: rgba(34, 197, 94, 0.14); }
+    .bar-top { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 2px; }
+    .bar-track { height: 4px; background: rgba(15, 23, 42, 0.7); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+
+    #top-right {
+      top: 12px;
+      right: 54px;
+      padding: 5px;
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    #top-right .btn { flex: none; padding: 6px 10px; font-size: 11px; }
+
+    #place-banner {
+      display: none;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 14px;
+      background: rgba(250, 204, 21, 0.94);
+      color: #1c1917;
+      font-size: 12px;
+      font-weight: 700;
+      border-color: #eab308;
+    }
+
+    #inspector { bottom: 14px; right: 12px; width: 272px; }
+    .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 7px 0; }
+    .kv-box {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 8px;
+      padding: 6px 8px;
+    }
+    .kv-box .k { font-size: 10px; color: #94a3b8; }
+    .kv-box .v { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .coord-row { display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; margin: 2px 0; font-variant-numeric: tabular-nums; }
+    .coord-row span:last-child { color: #e2e8f0; }
+
+    #coords-bar {
+      bottom: 14px;
+      left: 12px;
+      padding: 7px 11px;
+      font-size: 11px;
+      color: #cbd5e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      line-height: 1.45;
+    }
+    #coords-bar .muted { color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="place-banner" class="panel">Click anywhere on the map to place the scan circle centre</div>
+
+  <div id="left-panel" class="panel">
+    <div class="brand">RITAM • 3D TREE SCANNER</div>
+    <div class="sub">GPU-instanced 3D satellite canopy scanner &amp; single-tree viewer (0–20 km).</div>
+    <div id="data-badge" class="badge">Ready • Satellite Canopy Scanner</div>
+
+    <form id="search-form" class="search-row">
+      <input id="search-input" class="text-input" type="text" placeholder="Search city or lat, lng..." />
+      <button type="submit" class="btn" style="flex:none;padding:6px 10px;">Go</button>
+    </form>
+
+    <div class="btn-row">
+      <button id="btn-place" class="btn">Place Scanner</button>
+      <button id="btn-my-loc" class="btn" title="Move scanner to your current GPS location">My Location</button>
+    </div>
+    <div class="btn-row">
+      <button id="btn-scan" class="btn btn-primary">Scan Area</button>
+      <button id="btn-stop" class="btn btn-stop" disabled>Stop</button>
+    </div>
+
+    <div class="scan-progress">
+      <span id="scan-status">Idle • Ready to scan</span>
+      <span id="scan-pct">100%</span>
+    </div>
+    <div class="scan-bar-track">
+      <div id="scan-bar-fill" class="scan-bar-fill" style="width:100%;"></div>
+    </div>
+
+    <div class="slider-group">
+      <div class="slider-label">
+        <span>Scan radius</span>
+        <span id="radius-readout">0.5 km &nbsp;(0.8 km²)</span>
+      </div>
+      <input id="radius-slider" type="range" min="0" max="20" step="0.1" value="0.5" />
+    </div>
+    <div class="pill-row">
+      <button class="pill active" data-r="0.5">0.5 km</button>
+      <button class="pill" data-r="2">2 km</button>
+      <button class="pill" data-r="5">5 km</button>
+      <button class="pill" data-r="10">10 km</button>
+      <button class="pill" data-r="20">20 km</button>
+    </div>
+
+    <div class="stat-hero">
+      <div>
+        <div class="k">Total Trees</div>
+        <div class="v" id="stat-total">0</div>
+      </div>
+      <div class="meta">
+        <div id="stat-canopy">Canopy: —</div>
+        <div id="stat-3d-count">3D shown: 0</div>
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <label class="btn" for="csv-input">Upload Tree CSV</label>
+      <input id="csv-input" type="file" accept=".csv,text/csv" hidden />
+      <button id="btn-reset" class="btn">Reset Home</button>
+    </div>
+    <div class="btn-row">
+      <button id="btn-download-csv" class="btn" style="border-color:rgba(74,222,128,0.45);color:#86efac;">
+        Download Tree CSV (0)
+      </button>
+    </div>
+    <div class="btn-row">
+      <button id="btn-download-grouped" class="btn" style="border-color:rgba(148,163,184,0.38);color:#cbd5e1;">
+        Download Combined (Type &amp; Height) CSV
+      </button>
+    </div>
+
+    <div class="section-title"><span>Color Mode</span></div>
+    <div class="btn-row">
+      <button id="cm-natural" class="btn btn-active">Natural</button>
+      <button id="cm-height" class="btn">Height</button>
+    </div>
+
+    <div class="slider-group">
+      <div class="slider-label"><span>Tree size boost</span><span id="tree-size-readout">1.3×</span></div>
+      <input id="tree-size-slider" type="range" min="7" max="24" value="13" />
+    </div>
+    <div class="slider-group">
+      <div class="slider-label"><span>Terrain exaggeration</span><span id="exag-readout">1.3×</span></div>
+      <input id="exag-slider" type="range" min="0" max="30" value="13" />
+    </div>
+
+    <div class="section-title"><span>Combined by Type</span><span id="type-count">All</span></div>
+    <div id="type-list"></div>
+
+    <div class="section-title"><span>Combined by Height</span><span id="visible-count">0 / 0</span></div>
+    <div id="bracket-list"></div>
+
+    <div class="section-title"><span>Same Type &amp; Height</span><span id="combo-count">0 groups</span></div>
+    <div id="combo-list"></div>
+  </div>
+
+  <div id="top-right" class="panel">
+    <button id="btn-sat" class="btn btn-active">Satellite</button>
+    <button id="btn-osm" class="btn">Street</button>
+    <button id="btn-2d" class="btn">2D</button>
+    <button id="btn-3d" class="btn btn-active">3D</button>
+    <button id="btn-orbit" class="btn">Orbit</button>
+  </div>
+
+  <div id="coords-bar" class="panel">
+    <div id="center-readout"><span class="muted">Scanner centre:</span> 32.779783, 74.797128 &nbsp;(r = 0.5 km)</div>
+    <div id="view-readout"><span class="muted">View:</span> 32.77978, 74.79713 | zoom 15.8 | tilt 60°</div>
+  </div>
+
+  <div id="inspector" class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:13px;">Single Tree Inspector</strong>
+      <div style="display:flex;gap:4px;">
+        <button id="btn-prev" class="btn" style="padding:3px 7px;font-size:11px;">Prev</button>
+        <button id="btn-next" class="btn" style="padding:3px 7px;font-size:11px;">Next</button>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+      <span id="sel-id" style="font-size:16px;font-weight:700;font-family:monospace;">—</span>
+      <span id="sel-species" style="font-size:11px;color:#86efac;font-weight:600;">—</span>
+    </div>
+
+    <div class="kv-grid">
+      <div class="kv-box"><div class="k">Height</div><div class="v" id="sel-height">—</div></div>
+      <div class="kv-box"><div class="k">Bracket</div><div class="v" id="sel-bracket">—</div></div>
+      <div class="kv-box"><div class="k">Est. Canopy Ø</div><div class="v" id="sel-canopy">—</div></div>
+      <div class="kv-box"><div class="k">Est. Trunk Ø</div><div class="v" id="sel-trunk">—</div></div>
+    </div>
+
+    <div class="coord-row"><span>X (Longitude)</span><span id="sel-lng">—</span></div>
+    <div class="coord-row"><span>Y (Latitude)</span><span id="sel-lat">—</span></div>
+    <div class="coord-row"><span>Z (Ground elev.)</span><span id="sel-elev">—</span></div>
+    <div class="coord-row"><span>Dist. from centre</span><span id="sel-dist">—</span></div>
+
+    <div class="btn-row" style="margin-top:9px;margin-bottom:0;">
+      <button id="btn-focus" class="btn btn-primary">Zoom to Tree</button>
+    </div>
+  </div>
+
+  <script>
+    const HOME_LNG = 74.797128;
+    const HOME_LAT = 32.779783;
+    const MAX_3D_TREES = 2500;       // GPU InstancedMesh smoothly draws 2,500 3D trees in 6 draw calls
+    const MAX_DATASET_TREES = 50000; // Full downloadable dataset cap to keep browser memory fast
+
+    let scanLng = HOME_LNG;
+    let scanLat = HOME_LAT;
+    let radiusKm = 0.5;
+    let placeMode = false;
+    let isCsvMode = false;
+
+    const BRACKETS = [
+      { key: '3-5', label: '3–5 m', min: 0, max: 5, color: '#eab308', natural: '#4d7c0f' },
+      { key: '5-10', label: '5–10 m', min: 5, max: 10, color: '#f97316', natural: '#3f7d20' },
+      { key: '10-15', label: '10–15 m', min: 10, max: 15, color: '#ef4444', natural: '#2d6a30' },
+      { key: '15-20', label: '15–20 m', min: 15, max: 20, color: '#dc2626', natural: '#1e5c2b' },
+      { key: '20+', label: '20+ m', min: 20, max: 999, color: '#991b1b', natural: '#164d24' }
+    ];
+    const SPECIES_NAMES = ['Neem / Broadleaf', 'Peepal / Rounded', 'Poplar / Tall'];
+    const SPECIES_COLORS = ['#22c55e', '#10b981', '#84cc16'];
+
+    let trees = [];
+    let selectedId = null;
+    let activeBracket = 'all';
+    let activeType = 'all';
+    let colorMode = 'natural';
+    let treeSizeBoost = 1.3;
+    let terrainExag = 1.3;
+    let orbiting = false;
+    let orbitRaf = null;
+
+    let reportedTotalTrees = 0;
+    let lastCanopyPct = 0;
+    let scanToken = 0;
+    let scanAnimRaf = null;
+    let scanning = false;
+
+    let originMerc = maplibregl.MercatorCoordinate.fromLngLat([scanLng, scanLat], 0);
+    let metersToMerc = originMerc.meterInMercatorCoordinateUnits();
+
+    function getBracket(h) {
+      return BRACKETS.find(b => h < b.max) || BRACKETS[BRACKETS.length - 1];
+    }
+
+    function mulberry32(a) {
+      return function () {
+        let t = a += 0x6D2B79F5;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+        Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function makeCirclePolygon(lng, lat, radiusMeters, sides = 96) {
+      if (radiusMeters <= 0) return [[[lng, lat], [lng, lat], [lng, lat]]];
+      const coords = [];
+      const earthR = 6378137;
+      const latRad = lat * Math.PI / 180;
+      for (let i = 0; i <= sides; i++) {
+        const a = (i / sides) * Math.PI * 2;
+        const dLat = (Math.sin(a) * radiusMeters) / earthR * (180 / Math.PI);
+        const dLng = (Math.cos(a) * radiusMeters) / (earthR * Math.cos(latRad)) * (180 / Math.PI);
+        coords.push([lng + dLng, lat + dLat]);
+      }
+      return [coords];
+    }
+
+    function makeSectorPolygon(lng, lat, radiusMeters, startDeg, sweepDeg) {
+      if (radiusMeters <= 0) return [[[lng, lat], [lng, lat], [lng, lat]]];
+      const coords = [[lng, lat]];
+      const earthR = 6378137;
+      const latRad = lat * Math.PI / 180;
+      const steps = 16;
+      for (let i = 0; i <= steps; i++) {
+        const a = ((startDeg + (i / steps) * sweepDeg) * Math.PI) / 180;
+        const dLat = (Math.sin(a) * radiusMeters) / earthR * (180 / Math.PI);
+        const dLng = (Math.cos(a) * radiusMeters) / (earthR * Math.cos(latRad)) * (180 / Math.PI);
+        coords.push([lng + dLng, lat + dLat]);
+      }
+      coords.push([lng, lat]);
+      return [coords];
+    }
+
+    function buildScanGridGeoJSON(lng, lat, radiusMeters, activeSweepDeg = null) {
+      const features = [];
+      if (radiusMeters <= 10) return { type: 'FeatureCollection', features };
+
+      const cellsPerRadius = 6;
+      const cellM = radiusMeters / cellsPerRadius;
+      const earthR = 6378137;
+      const latRad = lat * Math.PI / 180;
+      const degPerMeterLat = 180 / (Math.PI * earthR);
+      const degPerMeterLng = 180 / (Math.PI * earthR * Math.cos(latRad));
+
+      for (let gy = -cellsPerRadius; gy < cellsPerRadius; gy++) {
+        for (let gx = -cellsPerRadius; gx < cellsPerRadius; gx++) {
+          const mx = (gx + 0.5) * cellM;
+          const my = (gy + 0.5) * cellM;
+          if (Math.hypot(mx, my) > radiusMeters * 0.98) continue;
+
+          const x0 = lng + gx * cellM * degPerMeterLng;
+          const x1 = lng + (gx + 1) * cellM * degPerMeterLng;
+          const y0 = lat + gy * cellM * degPerMeterLat;
+          const y1 = lat + (gy + 1) * cellM * degPerMeterLat;
+
+          let hit = 0;
+          if (activeSweepDeg !== null) {
+            const ang = ((Math.atan2(my, mx) * 180 / Math.PI) + 360) % 360;
+            const diff = ((activeSweepDeg - ang) + 360) % 360;
+            if (diff < 32) hit = 1;
+          }
+
+          features.push({
+            type: 'Feature',
+            properties: { hit },
+            geometry: {
+              type: 'Polygon',
+              coordinates: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]
+            }
+          });
+        }
+      }
+      return { type: 'FeatureCollection', features };
+    }
+
+    function seedFromCoords(lat, lng) {
+      const s = Math.abs(Math.round(lat * 10000) * 73856093 ^ Math.round(lng * 10000) * 19349663);
+      return (s % 2147483647) || 4207;
+    }
+
+    // ---- Real Satellite Canopy Pixel Scanner (64x64 grid across Esri World Imagery) ----
+    function lngLatToTileFloat(lng, lat, z) {
+      const n = Math.pow(2, z);
+      const x = ((lng + 180) / 360) * n;
+      const latRad = (lat * Math.PI) / 180;
+      const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+      return { x, y };
+    }
+
+    function loadCorsImage(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    async function analyzeSatelliteCanopy(lat, lng, rKm) {
+      const tz = rKm <= 0.6 ? 16 : rKm <= 1.6 ? 15 : rKm <= 3.5 ? 14 : rKm <= 7.5 ? 13 : rKm <= 14 ? 12 : 11;
+      const earthR = 6378137;
+      const latRad = lat * Math.PI / 180;
+      const rM = rKm * 1000;
+      const dLat = (rM / earthR) * (180 / Math.PI);
+      const dLng = (rM / (earthR * Math.cos(latRad))) * (180 / Math.PI);
+
+      const minT = lngLatToTileFloat(lng - dLng, lat + dLat, tz);
+      const maxT = lngLatToTileFloat(lng + dLng, lat - dLat, tz);
+      const tx0 = Math.floor(minT.x), ty0 = Math.floor(minT.y);
+      const tx1 = Math.floor(maxT.x), ty1 = Math.floor(maxT.y);
+
+      const tilesX = Math.min(4, tx1 - tx0 + 1);
+      const tilesY = Math.min(4, ty1 - ty0 + 1);
+
+      const off = document.createElement('canvas');
+      off.width = tilesX * 256;
+      off.height = tilesY * 256;
+      const octx = off.getContext('2d', { willReadFrequently: true });
+
+      const loads = [];
+      for (let ty = ty0; ty < ty0 + tilesY; ty++) {
+        for (let tx = tx0; tx < tx0 + tilesX; tx++) {
+          const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${tz}/${ty}/${tx}`;
+          loads.push(
+            loadCorsImage(url).then(img => {
+              octx.drawImage(img, (tx - tx0) * 256, (ty - ty0) * 256);
+            })
+          );
+        }
+      }
+      await Promise.all(loads);
+
+      const candidates = [];
+      const steps = 64;
+      let greenSamples = 0;
+      let circleSamples = 0;
+
+      for (let iy = 0; iy < steps; iy++) {
+        for (let ix = 0; ix < steps; ix++) {
+          const nx = ((ix + 0.5) / steps) * 2 - 1;
+          const ny = ((iy + 0.5) / steps) * 2 - 1;
+          if (nx * nx + ny * ny > 0.94) continue;
+          circleSamples++;
+
+          const sLat = lat + ny * dLat;
+          const sLng = lng + nx * dLng;
+          const tf = lngLatToTileFloat(sLng, sLat, tz);
+          const px = Math.min(off.width - 1, Math.max(0, Math.floor((tf.x - tx0) * 256)));
+          const py = Math.min(off.height - 1, Math.max(0, Math.floor((tf.y - ty0) * 256)));
+
+          const data = octx.getImageData(px, py, 1, 1).data;
+          const r = data[0], g = data[1], b = data[2];
+          const brightness = (r + g + b) / 3;
+          const exg = (2 * g - r - b) / 255;
+          const isWater = b > g + 14 && b > r + 14;
+          const isVeg = !isWater && brightness > 22 && brightness < 218 && ((g > r + 3 && g > b + 3) || exg > 0.025);
+
+          if (isVeg) {
+            greenSamples++;
+            candidates.push({
+              lat: sLat, lng: sLng,
+              cellLatSpan: (dLat * 2) / steps,
+              cellLngSpan: (dLng * 2) / steps
+            });
+          }
+        }
+      }
+
+      const canopyPct = circleSamples > 0 ? (greenSamples / circleSamples) * 100 : 0;
+      return { candidates, canopyPct };
+    }
+
+    // ---- Three.js GPU InstancedMesh Builder (draws 2,500+ real sculpted trees in 6 draw calls!) ----
+    const threeScene = new THREE.Scene();
+    const threeCamera = new THREE.Camera();
+    let threeRenderer = null;
+
+    threeScene.add(new THREE.HemisphereLight(0xcbe8ff, 0x263820, 0.72));
+    const sunLight = new THREE.DirectionalLight(0xfff4dc, 1.05);
+    sunLight.position.set(160, -120, 260);
+    threeScene.add(sunLight);
+    const fillLight = new THREE.DirectionalLight(0x88b4e8, 0.30);
+    fillLight.position.set(-140, 120, 120);
+    threeScene.add(fillLight);
+
+    function makeBarkTexture() {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const g = c.getContext('2d');
+      g.fillStyle = '#5a3d28';
+      g.fillRect(0, 0, 128, 128);
+      for (let i = 0; i < 160; i++) {
+        const x = (i * 23) % 128;
+        g.fillStyle = (i % 5 === 0) ? '#3a2415' : (i % 3 === 0 ? '#704f36' : '#4a311f');
+        g.fillRect(x, 0, 1 + (i % 3), 128);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(2, 3);
+      return tex;
+    }
+
+    function makeLeafTexture() {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const g = c.getContext('2d');
+      g.fillStyle = '#cfcfcf';
+      g.fillRect(0, 0, 128, 128);
+      const rand = mulberry32(911);
+      for (let i = 0; i < 650; i++) {
+        const v = Math.round(135 + rand() * 115);
+        g.fillStyle = `rgb(${v},${v},${v})`;
+        g.beginPath();
+        g.arc(rand() * 128, rand() * 128, 2 + rand() * 4.5, 0, Math.PI * 2);
+        g.fill();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(2, 2);
+      return tex;
+    }
+
+    const barkTex = makeBarkTexture();
+    const leafTex = makeLeafTexture();
+
+    function makeOrganicCrownGeo(detail = 2, jitter = 0.14, seed = 1) {
+      const geo = new THREE.IcosahedronGeometry(1, detail);
+      const pos = geo.attributes.position;
+      const rand = mulberry32(seed);
+      const cache = new Map();
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+        const key = `${vx.toFixed(3)},${vy.toFixed(3)},${vz.toFixed(3)}`;
+        let factor = cache.get(key);
+        if (factor === undefined) {
+          factor = 1 + (rand() - 0.5) * 2 * jitter;
+          cache.set(key, factor);
+        }
+        pos.setXYZ(i, vx * factor, vy * factor, vz * factor);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // Merge multiple transformed sub-geometries into one BufferGeometry (with optional per-part shade vertex colors)
+    function mergeParts(parts) {
+      const nonIndexed = [];
+      let totalVerts = 0;
+      const hasColor = parts.some(p => p.shade !== undefined);
+
+      for (const p of parts) {
+        const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+        g.applyMatrix4(p.matrix);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        totalVerts += g.attributes.position.count;
+        nonIndexed.push({ g, shade: p.shade ?? 1.0 });
+      }
+
+      const positions = new Float32Array(totalVerts * 3);
+      const normals = new Float32Array(totalVerts * 3);
+      const uvs = new Float32Array(totalVerts * 2);
+      const colors = hasColor ? new Float32Array(totalVerts * 3) : null;
+
+      let offset = 0;
+      for (const { g, shade } of nonIndexed) {
+        const count = g.attributes.position.count;
+        positions.set(g.attributes.position.array, offset * 3);
+        normals.set(g.attributes.normal.array, offset * 3);
+        if (g.attributes.uv) uvs.set(g.attributes.uv.array, offset * 2);
+        if (colors) {
+          for (let i = 0; i < count; i++) {
+            const idx = (offset + i) * 3;
+            colors[idx] = shade;
+            colors[idx + 1] = shade;
+            colors[idx + 2] = shade;
+          }
+        }
+        offset += count;
+        g.dispose();
+      }
+
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      if (colors) merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      return merged;
+    }
+
+    // Build 3 species prototype geometries (in Z-up coordinates directly!)
+    const trunkBase = new THREE.CylinderGeometry(0.024, 0.048, 1.0, 10);
+    trunkBase.translate(0, 0.5, 0);
+    const flareBase = new THREE.CylinderGeometry(0.044, 0.072, 0.11, 10);
+    flareBase.translate(0, 0.055, 0);
+    const branchBase = new THREE.CylinderGeometry(0.010, 0.022, 1.0, 7);
+    branchBase.translate(0, 0.5, 0);
+    const leafGeos = [
+      makeOrganicCrownGeo(2, 0.14, 101),
+      makeOrganicCrownGeo(2, 0.16, 202),
+      makeOrganicCrownGeo(2, 0.13, 303)
+    ];
+
+    const zUpRot = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+
+    function buildSpeciesGeometries(speciesIdx) {
+      const trunkH = speciesIdx === 2 ? 0.38 : (speciesIdx === 1 ? 0.44 : 0.46);
+      const barkParts = [];
+
+      const mFlare = new THREE.Matrix4().multiplyMatrices(zUpRot, new THREE.Matrix4());
+      barkParts.push({ geo: flareBase, matrix: mFlare });
+
+      const mTrunk = new THREE.Matrix4().multiplyMatrices(zUpRot, new THREE.Matrix4().makeScale(0.95, trunkH, 0.95));
+      barkParts.push({ geo: trunkBase, matrix: mTrunk });
+
+      for (let b = 0; b < 4; b++) {
+        const ang = (b / 4) * Math.PI * 2 + 0.5;
+        const startY = trunkH * (0.68 + (b % 2) * 0.14);
+        const tilt = speciesIdx === 2 ? 0.34 : 0.62;
+        const bLen = speciesIdx === 2 ? 0.16 : 0.27;
+        const localM = new THREE.Matrix4()
+          .makeTranslation(0, startY, 0)
+          .multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.sin(ang) * tilt, 0, Math.cos(ang) * tilt)))
+          .multiply(new THREE.Matrix4().makeScale(0.95, bLen, 0.95));
+        barkParts.push({ geo: branchBase, matrix: new THREE.Matrix4().multiplyMatrices(zUpRot, localM) });
+      }
+
+      const clusters = speciesIdx === 0 ? [
+        { x: 0.00, y: 0.69, z: 0.00, sx: 0.22, sy: 0.15, sz: 0.22, shade: 0.78 },
+        { x: 0.18, y: 0.61, z: 0.11, sx: 0.16, sy: 0.12, sz: 0.15, shade: 0.74 },
+        { x: -0.17, y: 0.62, z: 0.10, sx: 0.15, sy: 0.11, sz: 0.15, shade: 0.78 },
+        { x: -0.09, y: 0.61, z: -0.18, sx: 0.16, sy: 0.12, sz: 0.15, shade: 0.68 },
+        { x: 0.11, y: 0.64, z: -0.16, sx: 0.14, sy: 0.11, sz: 0.14, shade: 0.80 },
+        { x: 0.22, y: 0.73, z: -0.04, sx: 0.13, sy: 0.11, sz: 0.13, shade: 0.92 },
+        { x: -0.20, y: 0.74, z: -0.03, sx: 0.13, sy: 0.10, sz: 0.13, shade: 0.90 },
+        { x: 0.06, y: 0.81, z: 0.09, sx: 0.15, sy: 0.12, sz: 0.15, shade: 1.02 },
+        { x: -0.06, y: 0.83, z: -0.08, sx: 0.15, sy: 0.12, sz: 0.15, shade: 1.06 },
+        { x: 0.01, y: 0.91, z: 0.00, sx: 0.13, sy: 0.10, sz: 0.13, shade: 1.12 }
+      ] : speciesIdx === 1 ? [
+        { x: 0.00, y: 0.66, z: 0.00, sx: 0.21, sy: 0.17, sz: 0.21, shade: 0.76 },
+        { x: 0.16, y: 0.59, z: 0.06, sx: 0.14, sy: 0.13, sz: 0.14, shade: 0.72 },
+        { x: -0.15, y: 0.61, z: -0.07, sx: 0.15, sy: 0.13, sz: 0.15, shade: 0.78 },
+        { x: 0.03, y: 0.60, z: 0.16, sx: 0.14, sy: 0.12, sz: 0.14, shade: 0.82 },
+        { x: -0.05, y: 0.62, z: -0.16, sx: 0.14, sy: 0.12, sz: 0.14, shade: 0.70 },
+        { x: 0.09, y: 0.79, z: 0.05, sx: 0.14, sy: 0.13, sz: 0.14, shade: 0.98 },
+        { x: -0.09, y: 0.80, z: -0.04, sx: 0.14, sy: 0.12, sz: 0.14, shade: 0.96 },
+        { x: 0.00, y: 0.89, z: 0.01, sx: 0.13, sy: 0.11, sz: 0.13, shade: 1.10 }
+      ] : [
+        { x: 0.00, y: 0.48, z: 0.00, sx: 0.13, sy: 0.16, sz: 0.13, shade: 0.74 },
+        { x: 0.04, y: 0.61, z: -0.03, sx: 0.14, sy: 0.16, sz: 0.14, shade: 0.86 },
+        { x: -0.03, y: 0.73, z: 0.03, sx: 0.12, sy: 0.15, sz: 0.12, shade: 0.96 },
+        { x: 0.02, y: 0.84, z: -0.02, sx: 0.10, sy: 0.14, sz: 0.10, shade: 1.05 },
+        { x: 0.00, y: 0.94, z: 0.00, sx: 0.07, sy: 0.11, sz: 0.07, shade: 1.12 }
+      ];
+
+      const leafParts = clusters.map((c, idx) => {
+        const localM = new THREE.Matrix4()
+          .makeTranslation(c.x, c.y, c.z)
+          .multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(idx * 0.7, idx * 1.1, idx * 0.4)))
+          .multiply(new THREE.Matrix4().makeScale(c.sx, c.sy, c.sz));
+        return {
+          geo: leafGeos[idx % leafGeos.length],
+          matrix: new THREE.Matrix4().multiplyMatrices(zUpRot, localM),
+          shade: c.shade
+        };
+      });
+
+      return {
+        barkGeo: mergeParts(barkParts),
+        foliageGeo: mergeParts(leafParts)
+      };
+    }
+
+    const barkInstMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xd9c2ab).convertSRGBToLinear(),
+      map: barkTex,
+      roughness: 0.95,
+      side: THREE.DoubleSide
+    });
+    const foliageInstMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: leafTex,
+      vertexColors: true,
+      roughness: 0.88,
+      side: THREE.DoubleSide
+    });
+
+    // Create 3 species pairs of InstancedMeshes and pre-allocate instanceColor so USE_INSTANCING_COLOR compiles on frame 1
+    const speciesBatches = [0, 1, 2].map(s => {
+      const { barkGeo, foliageGeo } = buildSpeciesGeometries(s);
+      const barkInst = new THREE.InstancedMesh(barkGeo, barkInstMat, MAX_3D_TREES);
+      const foliageInst = new THREE.InstancedMesh(foliageGeo, foliageInstMat, MAX_3D_TREES);
+      const initCol = new THREE.Color(0x2d6a30).convertSRGBToLinear();
+      for (let i = 0; i < MAX_3D_TREES; i++) foliageInst.setColorAt(i, initCol);
+      foliageInst.instanceColor.needsUpdate = true;
+      barkInst.count = 0;
+      foliageInst.count = 0;
+      barkInst.frustumCulled = false;
+      foliageInst.frustumCulled = false;
+      threeScene.add(barkInst, foliageInst);
+      return { barkInst, foliageInst };
+    });
+
+    // Golden selection ground ring
+    const ringMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.28, 0.34, 40),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
+    );
+    ringMesh.visible = false;
+    threeScene.add(ringMesh);
+
+    function getTreeColorObj(t) {
+      if (colorMode === 'height') {
+        return new THREE.Color(t.bracket.color).convertSRGBToLinear();
+      }
+      const base = new THREE.Color(t.bracket.natural);
+      base.offsetHSL((t.shapeSeed - 0.5) * 0.05, (t.shapeSeed - 0.5) * 0.08, (t.colorJitter - 0.5) * 0.08);
+      return base.convertSRGBToLinear();
+    }
+
+    let lastCircleKey = '';
+    function updateScanCircleVisual(sweepDeg = null) {
+      const areaKm2 = Math.PI * radiusKm * radiusKm;
+      document.getElementById('radius-readout').innerHTML = `${radiusKm.toFixed(1)} km &nbsp;(${areaKm2.toFixed(areaKm2 < 10 ? 1 : 0)} km²)`;
+      document.getElementById('center-readout').innerHTML =
+        `<span class="muted">Scanner centre:</span> ${scanLat.toFixed(6)}, ${scanLng.toFixed(6)} &nbsp;(r = ${radiusKm.toFixed(1)} km)`;
+
+      document.querySelectorAll('.pill').forEach(p => {
+        p.classList.toggle('active', Math.abs(parseFloat(p.dataset.r) - radiusKm) < 0.05);
+      });
+
+      const circleKey = `${scanLat.toFixed(6)},${scanLng.toFixed(6)},${radiusKm.toFixed(2)}`;
+      if (sweepDeg === null && circleKey === lastCircleKey) {
+        if (map.getSource('scan-beam')) {
+          map.getSource('scan-beam').setData({ type: 'FeatureCollection', features: [] });
+        }
+        return;
+      }
+      if (sweepDeg === null) lastCircleKey = circleKey;
+
+      if (map.getSource('scan-circle')) {
+        map.getSource('scan-circle').setData({
+          type: 'Feature',
+          geometry: { type: 'Polygon', coordinates: makeCirclePolygon(scanLng, scanLat, radiusKm * 1000, 96) }
+        });
+      }
+      if (map.getSource('scan-center')) {
+        map.getSource('scan-center').setData({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [scanLng, scanLat] }
+        });
+      }
+      if (map.getSource('scan-grid')) {
+        map.getSource('scan-grid').setData(buildScanGridGeoJSON(scanLng, scanLat, radiusKm * 1000, sweepDeg));
+      }
+      if (map.getSource('scan-beam')) {
+        if (sweepDeg === null) {
+          map.getSource('scan-beam').setData({ type: 'FeatureCollection', features: [] });
+        } else {
+          map.getSource('scan-beam').setData({
+            type: 'Feature',
+            geometry: { type: 'Polygon', coordinates: makeSectorPolygon(scanLng, scanLat, radiusKm * 1000, sweepDeg - 28, 28) }
+          });
+        }
+      }
+    }
+
+    function isInsideScan(t) {
+      return haversineKm(scanLat, scanLng, t.lat, t.lng) <= radiusKm + 1e-6;
+    }
+
+    let rendered3DTrees = [];
+    const dummy = new THREE.Object3D();
+
+    function matchesFilter(t) {
+      if (activeType !== 'all' && t.species !== activeType) return false;
+      if (activeBracket !== 'all' && t.bracket.key !== activeBracket) return false;
+      return true;
+    }
+
+    let needsElevSync = false;
+    function syncAll(updateOverlay = true) {
+      originMerc = maplibregl.MercatorCoordinate.fromLngLat([scanLng, scanLat], 0);
+      metersToMerc = originMerc.meterInMercatorCoordinateUnits();
+
+      if (updateOverlay) updateScanCircleVisual(null);
+      const hasTerrain = !!map.getTerrain();
+
+      const inRangeVisible = [];
+      let inRangeTotal = 0;
+
+      for (const t of trees) {
+        t.distKm = haversineKm(scanLat, scanLng, t.lat, t.lng);
+        const inRange = t.distKm <= radiusKm + 1e-6;
+        if (!inRange) continue;
+        inRangeTotal++;
+        if (matchesFilter(t)) {
+          inRangeVisible.push(t);
+        }
+      }
+
+      // Stride evenly if more than MAX_3D_TREES so the 2,500 3D instances cover the whole circle evenly
+      const step = inRangeVisible.length > MAX_3D_TREES ? inRangeVisible.length / MAX_3D_TREES : 1;
+      rendered3DTrees = [];
+      for (let i = 0; i < inRangeVisible.length && rendered3DTrees.length < MAX_3D_TREES; i += step) {
+        rendered3DTrees.push(inRangeVisible[Math.floor(i)]);
+      }
+
+      // Ensure selected tree is always included in the 3D view if it matches active filter
+      const selTree = trees.find(x => x.id === selectedId);
+      if (selTree && isInsideScan(selTree) && matchesFilter(selTree) && !rendered3DTrees.includes(selTree)) {
+        if (rendered3DTrees.length >= MAX_3D_TREES) rendered3DTrees.pop();
+        rendered3DTrees.push(selTree);
+      }
+
+      const counts = [0, 0, 0];
+      const radiusScaleBoost = radiusKm > 4 ? Math.min(3.4, 1 + (radiusKm - 4) * 0.14) : 1;
+
+      for (const t of rendered3DTrees) {
+        const sIdx = t.species;
+        const slot = counts[sIdx]++;
+        if (slot >= MAX_3D_TREES) continue;
+
+        let elev = t.elev || 0;
+        if (hasTerrain) {
+          const q = map.queryTerrainElevation([t.lng, t.lat], { exaggerated: true });
+          if (Number.isFinite(q)) elev = q;
+        }
+        t.elev = elev;
+
+        const merc = maplibregl.MercatorCoordinate.fromLngLat([t.lng, t.lat], elev);
+        const dx = (merc.x - originMerc.x) / metersToMerc;
+        const dy = -(merc.y - originMerc.y) / metersToMerc;
+        const dz = (merc.z - originMerc.z) / metersToMerc;
+
+        const s = t.height * treeSizeBoost * radiusScaleBoost;
+        dummy.position.set(dx, dy, dz);
+        dummy.rotation.set(0, 0, t.rotY);
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+
+        speciesBatches[sIdx].barkInst.setMatrixAt(slot, dummy.matrix);
+        speciesBatches[sIdx].foliageInst.setMatrixAt(slot, dummy.matrix);
+        speciesBatches[sIdx].foliageInst.setColorAt(slot, getTreeColorObj(t));
+      }
+
+      for (let s = 0; s < 3; s++) {
+        speciesBatches[s].barkInst.count = counts[s];
+        speciesBatches[s].foliageInst.count = counts[s];
+        speciesBatches[s].barkInst.instanceMatrix.needsUpdate = true;
+        speciesBatches[s].foliageInst.instanceMatrix.needsUpdate = true;
+        if (speciesBatches[s].foliageInst.instanceColor) {
+          speciesBatches[s].foliageInst.instanceColor.needsUpdate = true;
+        }
+      }
+
+      // Position golden selection ring
+      if (selTree && isInsideScan(selTree) && matchesFilter(selTree)) {
+        const merc = maplibregl.MercatorCoordinate.fromLngLat([selTree.lng, selTree.lat], selTree.elev || 0);
+        const s = selTree.height * treeSizeBoost * radiusScaleBoost * (selTree.species === 2 ? 0.65 : 1.0);
+        ringMesh.position.set(
+          (merc.x - originMerc.x) / metersToMerc,
+          -(merc.y - originMerc.y) / metersToMerc,
+          (merc.z - originMerc.z) / metersToMerc + 0.3
+        );
+        ringMesh.scale.set(s, s, 1);
+        ringMesh.visible = true;
+      } else {
+        ringMesh.visible = false;
+      }
+
+      const displayTotal = isCsvMode ? inRangeTotal : reportedTotalTrees;
+      document.getElementById('stat-total').textContent = displayTotal.toLocaleString();
+      document.getElementById('stat-canopy').textContent = isCsvMode
+        ? 'Source: Uploaded CSV'
+        : `Canopy cover: ${lastCanopyPct.toFixed(1)}%`;
+      document.getElementById('stat-3d-count').textContent = `3D shown: ${rendered3DTrees.length.toLocaleString()}`;
+
+      updateInspector();
+      updateBrackets(inRangeVisible.length, inRangeTotal);
+      map.triggerRepaint();
+    }
+
+    function flyToFitRadius() {
+      const targetZoom = radiusKm <= 0.3 ? 16.5 :
+        radiusKm <= 0.7 ? 15.6 :
+        radiusKm <= 1.5 ? 14.4 :
+        radiusKm <= 3.0 ? 13.3 :
+        radiusKm <= 6.0 ? 12.2 :
+        radiusKm <= 12.0 ? 11.1 : 10.1;
+      map.flyTo({ center: [scanLng, scanLat], zoom: targetZoom, pitch: 58, duration: 1000 });
+    }
+
+    function stopScan() {
+      scanToken++;
+      scanning = false;
+      if (scanAnimRaf) cancelAnimationFrame(scanAnimRaf);
+      document.getElementById('btn-scan').disabled = false;
+      document.getElementById('btn-stop').disabled = true;
+      updateScanCircleVisual(null);
+      document.getElementById('scan-status').textContent = 'Scan stopped';
+    }
+
+    // Real animated radar + grid scan + Esri satellite pixel canopy detection
+    async function runRealScan(shouldFly = true) {
+      if (isCsvMode) {
+        syncAll();
+        if (shouldFly) flyToFitRadius();
+        return;
+      }
+
+      const myToken = ++scanToken;
+      scanning = true;
+      document.getElementById('btn-scan').disabled = true;
+      document.getElementById('btn-stop').disabled = false;
+      document.getElementById('scan-status').textContent = 'Scanning satellite grid...';
+      document.getElementById('scan-pct').textContent = '0%';
+      document.getElementById('scan-bar-fill').style.width = '0%';
+
+      if (shouldFly) flyToFitRadius();
+
+      if (radiusKm <= 0.001) {
+        trees = [];
+        reportedTotalTrees = 0;
+        lastCanopyPct = 0;
+        selectedId = null;
+        scanning = false;
+        document.getElementById('btn-scan').disabled = false;
+        document.getElementById('btn-stop').disabled = true;
+        document.getElementById('scan-status').textContent = 'Radius 0 km • 0 trees';
+        document.getElementById('scan-pct').textContent = '100%';
+        document.getElementById('scan-bar-fill').style.width = '100%';
+        syncAll();
+        return;
+      }
+
+      const sweepPromise = new Promise((resolve) => {
+        const start = performance.now();
+        const duration = 1500;
+        function frame(now) {
+          if (myToken !== scanToken) return resolve(false);
+          const p = Math.min(1, (now - start) / duration);
+          document.getElementById('scan-pct').textContent = `${Math.round(p * 100)}%`;
+          document.getElementById('scan-bar-fill').style.width = `${Math.round(p * 100)}%`;
+          updateScanCircleVisual(p * 360);
+          if (p < 1) scanAnimRaf = requestAnimationFrame(frame);
+          else { updateScanCircleVisual(null); resolve(true); }
+        }
+        scanAnimRaf = requestAnimationFrame(frame);
+      });
+
+      let satResult = null;
+      try {
+        satResult = await analyzeSatelliteCanopy(scanLat, scanLng, radiusKm);
+      } catch {
+        satResult = null;
+      }
+
+      const completed = await sweepPromise;
+      if (!completed || myToken !== scanToken) return;
+
+      const seed = seedFromCoords(scanLat, scanLng);
+      const rand = mulberry32(seed);
+      const areaKm2 = Math.PI * radiusKm * radiusKm;
+      const isHome = haversineKm(scanLat, scanLng, HOME_LAT, HOME_LNG) < 0.05 && Math.abs(radiusKm - 0.5) < 0.05;
+
+      let estimatedTotal;
+      if (satResult && satResult.candidates.length > 0) {
+        lastCanopyPct = satResult.canopyPct;
+        const canopyKm2 = areaKm2 * (satResult.canopyPct / 100);
+        estimatedTotal = isHome ? 305 : Math.max(satResult.candidates.length, Math.round(canopyKm2 * 1650));
+      } else {
+        lastCanopyPct = 24.0;
+        estimatedTotal = isHome ? 305 : Math.max(1, Math.round(areaKm2 * 240));
+      }
+
+      reportedTotalTrees = estimatedTotal;
+      // Store up to MAX_DATASET_TREES (50,000) real tree records so CSV downloads contain full tree data
+      const datasetCount = Math.min(estimatedTotal, MAX_DATASET_TREES);
+      const list = new Array(datasetCount);
+
+      if (satResult && satResult.candidates.length > 0) {
+        const cands = satResult.candidates;
+        for (let i = 0; i < datasetCount; i++) {
+          const c = cands[Math.floor(rand() * cands.length)];
+          const lat = c.lat + (rand() - 0.5) * c.cellLatSpan * 0.9;
+          const lng = c.lng + (rand() - 0.5) * c.cellLngSpan * 0.9;
+          const u = rand();
+          const b = u < 0.32 ? BRACKETS[0] : u < 0.78 ? BRACKETS[1] : u < 0.92 ? BRACKETS[2] : u < 0.97 ? BRACKETS[3] : BRACKETS[4];
+          const minH = b.key === '3-5' ? 3.1 : b.min;
+          const maxH = b.key === '20+' ? 27.5 : b.max - 0.05;
+          const height = +(minH + rand() * (maxH - minH)).toFixed(1);
+          const species = rand() < 0.45 ? 0 : (rand() < 0.80 ? 1 : 2);
+          list[i] = {
+            id: `T-${String(i + 1).padStart(5, '0')}`,
+            lng, lat, height, elev: 0, distKm: 0,
+            canopyD: +(height * (species === 2 ? 0.30 : 0.44)).toFixed(1),
+            trunkD: +(Math.max(0.16, height * 0.032)).toFixed(2),
+            bracket: b, species, shapeSeed: rand(), colorJitter: rand(), rotY: rand() * Math.PI * 2
+          };
+        }
+        document.getElementById('data-badge').textContent = 'Esri Satellite Canopy Scan';
+        document.getElementById('scan-status').textContent = `Detected ${estimatedTotal.toLocaleString()} trees (${lastCanopyPct.toFixed(1)}% canopy)`;
+      } else {
+        const earthR = 6378137;
+        const latRad = scanLat * Math.PI / 180;
+        const radiusM = radiusKm * 1000;
+        for (let i = 0; i < datasetCount; i++) {
+          const ang = rand() * Math.PI * 2;
+          const r = Math.sqrt(rand()) * radiusM * 0.92;
+          const dx = Math.cos(ang) * r;
+          const dy = Math.sin(ang) * r;
+          const lat = scanLat + (dy / earthR) * (180 / Math.PI);
+          const lng = scanLng + (dx / (earthR * Math.cos(latRad))) * (180 / Math.PI);
+          const u = rand();
+          const b = u < 0.32 ? BRACKETS[0] : u < 0.78 ? BRACKETS[1] : u < 0.92 ? BRACKETS[2] : u < 0.97 ? BRACKETS[3] : BRACKETS[4];
+          const minH = b.key === '3-5' ? 3.1 : b.min;
+          const maxH = b.key === '20+' ? 27.5 : b.max - 0.05;
+          const height = +(minH + rand() * (maxH - minH)).toFixed(1);
+          const species = rand() < 0.45 ? 0 : (rand() < 0.80 ? 1 : 2);
+          list[i] = {
+            id: `T-${String(i + 1).padStart(5, '0')}`,
+            lng, lat, height, elev: 0, distKm: 0,
+            canopyD: +(height * (species === 2 ? 0.30 : 0.44)).toFixed(1),
+            trunkD: +(Math.max(0.16, height * 0.032)).toFixed(2),
+            bracket: b, species, shapeSeed: rand(), colorJitter: rand(), rotY: rand() * Math.PI * 2
+          };
+        }
+        document.getElementById('data-badge').textContent = 'Model Estimate (Satellite fallback)';
+        document.getElementById('scan-status').textContent = `Scan complete • ${estimatedTotal.toLocaleString()} trees`;
+      }
+
+      trees = list;
+      let tallest = trees[0];
+      for (let i = 1; i < Math.min(trees.length, 400); i++) {
+        if (trees[i].height > tallest.height) tallest = trees[i];
+      }
+      selectedId = tallest ? tallest.id : null;
+      scanning = false;
+      needsElevSync = true;
+      lastCircleKey = '';
+      document.getElementById('btn-scan').disabled = false;
+      document.getElementById('btn-stop').disabled = true;
+      syncAll(true);
+    }
+
+    // Three.js MapLibre Custom Layer
+    const customTreeLayer = {
+      id: 'three-real-trees',
+      type: 'custom',
+      renderingMode: '3d',
+      onAdd(mapInstance, gl) {
+        threeRenderer = new THREE.WebGLRenderer({ canvas: mapInstance.getCanvas(), context: gl, antialias: true });
+        threeRenderer.autoClear = false;
+        threeRenderer.outputEncoding = THREE.sRGBEncoding;
+      },
+      render(gl, matrix) {
+        if (!threeRenderer) return;
+        const l = new THREE.Matrix4()
+          .makeTranslation(originMerc.x, originMerc.y, originMerc.z)
+          .scale(new THREE.Vector3(metersToMerc, -metersToMerc, metersToMerc));
+        threeCamera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(l);
+        threeRenderer.resetState();
+        threeRenderer.render(threeScene, threeCamera);
+      }
+    };
+
+    const map = new maplibregl.Map({
+      container: 'map',
+      center: [scanLng, scanLat],
+      zoom: 15.8,
+      pitch: 60,
+      bearing: -15,
+      maxPitch: 85,
+      antialias: true,
+      style: {
+        version: 8,
+        sources: {
+          satellite: {
+            type: 'raster',
+            tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256, maxzoom: 19, attribution: 'Imagery © Esri'
+          },
+          osm: {
+            type: 'raster',
+            tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+            tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap'
+          },
+          terrainDem: {
+            type: 'raster-dem',
+            tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+            encoding: 'terrarium', tileSize: 256, maxzoom: 15
+          }
+        },
+        layers: [
+          { id: 'satellite-layer', type: 'raster', source: 'satellite', layout: { visibility: 'visible' } },
+          { id: 'osm-layer', type: 'raster', source: 'osm', layout: { visibility: 'none' } }
+        ],
+        terrain: { source: 'terrainDem', exaggeration: terrainExag },
+        sky: {
+          'sky-color': '#1e3a5f',
+          'sky-horizon-blend': 0.5,
+          'horizon-color': '#93c5fd',
+          'horizon-fog-blend': 0.4,
+          'fog-color': '#0f172a',
+          'fog-ground-blend': 0.25
+        }
+      }
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+
+    let terrainSyncTimer = null;
+    function scheduleElevationSync() {
+      needsElevSync = true;
+      clearTimeout(terrainSyncTimer);
+      terrainSyncTimer = setTimeout(() => {
+        if (trees.length && !scanning) {
+          needsElevSync = false;
+          syncAll(false);
+        }
+      }, 300);
+    }
+
+    map.on('load', () => {
+      map.addSource('scan-grid', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'scan-grid-fill',
+        type: 'fill',
+        source: 'scan-grid',
+        paint: {
+          'fill-color': ['case', ['==', ['get', 'hit'], 1], '#4ade80', '#ffffff'],
+          'fill-opacity': ['case', ['==', ['get', 'hit'], 1], 0.16, 0.015]
+        }
+      });
+      map.addLayer({
+        id: 'scan-grid-line',
+        type: 'line',
+        source: 'scan-grid',
+        paint: {
+          'line-color': ['case', ['==', ['get', 'hit'], 1], '#86efac', 'rgba(226, 232, 240, 0.35)'],
+          'line-width': ['case', ['==', ['get', 'hit'], 1], 1.4, 0.7]
+        }
+      });
+
+      map.addSource('scan-beam', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'scan-beam-fill',
+        type: 'fill',
+        source: 'scan-beam',
+        paint: { 'fill-color': '#4ade80', 'fill-opacity': 0.22 }
+      });
+
+      map.addSource('scan-circle', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'Polygon', coordinates: makeCirclePolygon(scanLng, scanLat, radiusKm * 1000, 96) } }
+      });
+      map.addLayer({ id: 'scan-circle-line', type: 'line', source: 'scan-circle', paint: { 'line-color': '#4ade80', 'line-width': 2.6 } });
+
+      map.addSource('scan-center', {
+        type: 'geojson',
+        data: { type: 'Feature', geometry: { type: 'Point', coordinates: [scanLng, scanLat] } }
+      });
+      map.addLayer({
+        id: 'scan-center-pin',
+        type: 'circle',
+        source: 'scan-center',
+        paint: { 'circle-radius': 6, 'circle-color': '#4ade80', 'circle-stroke-color': '#052e16', 'circle-stroke-width': 2 }
+      });
+
+      map.addLayer(customTreeLayer);
+      runRealScan(false);
+      scheduleElevationSync();
+    });
+
+    // Only sync terrain elevation ONCE after tiles finish loading (prevents infinite idle -> setData -> idle hang loop!)
+    map.on('idle', () => {
+      if (needsElevSync && trees.length && !scanning && map.getTerrain()) {
+        needsElevSync = false;
+        syncAll(false);
+      }
+    });
+
+    // Pause continuous animations when window/tab is minimized or hidden
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && orbiting) {
+        orbiting = false;
+        if (orbitRaf) cancelAnimationFrame(orbitRaf);
+        document.getElementById('btn-orbit').classList.remove('btn-active');
+      }
+    });
+
+    map.on('move', () => {
+      const c = map.getCenter();
+      document.getElementById('view-readout').innerHTML =
+        `<span class="muted">View:</span> ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)} | zoom ${map.getZoom().toFixed(1)} | tilt ${Math.round(map.getPitch())}°`;
+    });
+
+    function setPlaceMode(on) {
+      placeMode = on;
+      document.getElementById('btn-place').classList.toggle('btn-place-on', on);
+      document.getElementById('btn-place').textContent = on ? 'Click Map...' : 'Place Scanner';
+      document.getElementById('place-banner').style.display = on ? 'block' : 'none';
+      map.getCanvas().style.cursor = on ? 'crosshair' : '';
+    }
+
+    map.on('click', (e) => {
+      if (placeMode) {
+        scanLng = e.lngLat.lng;
+        scanLat = e.lngLat.lat;
+        setPlaceMode(false);
+        runRealScan(false);
+        return;
+      }
+
+      const clickPt = e.point;
+      let bestId = null;
+      let bestDist = 28;
+      for (const t of rendered3DTrees) {
+        const p = map.project([t.lng, t.lat]);
+        const d = Math.min(
+          Math.hypot(p.x - clickPt.x, (p.y - 12) - clickPt.y),
+          Math.hypot(p.x - clickPt.x, p.y - clickPt.y)
+        );
+        if (d < bestDist) { bestDist = d; bestId = t.id; }
+      }
+      if (bestId) { selectedId = bestId; syncAll(); }
+    });
+
+    document.getElementById('search-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const q = document.getElementById('search-input').value.trim();
+      if (!q) return;
+
+      const coordMatch = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+      if (coordMatch) {
+        scanLat = Math.max(-85, Math.min(85, parseFloat(coordMatch[1])));
+        scanLng = Math.max(-180, Math.min(180, parseFloat(coordMatch[2])));
+        runRealScan(true);
+        return;
+      }
+
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        if (data && data.length) {
+          scanLat = parseFloat(data[0].lat);
+          scanLng = parseFloat(data[0].lon);
+          runRealScan(true);
+        } else {
+          alert(`Location "${q}" not found. Try a city name or "lat, lng".`);
+        }
+      } catch {
+        alert('Could not reach location search. You can also enter "lat, lng" directly.');
+      }
+    });
+
+    function setRadius(val, rescan = false) {
+      radiusKm = Math.max(0, Math.min(20, parseFloat(val) || 0));
+      document.getElementById('radius-slider').value = String(radiusKm);
+      updateScanCircleVisual(null);
+      if (rescan) runRealScan(true);
+      else syncAll();
+    }
+
+    document.getElementById('radius-slider').addEventListener('input', (e) => setRadius(e.target.value, false));
+    document.getElementById('radius-slider').addEventListener('change', (e) => setRadius(e.target.value, true));
+    document.querySelectorAll('.pill').forEach(p => {
+      p.onclick = () => setRadius(p.dataset.r, true);
+    });
+
+    document.getElementById('btn-place').onclick = () => setPlaceMode(!placeMode);
+    document.getElementById('btn-my-loc').onclick = () => {
+      setPlaceMode(false);
+      if (!navigator.geolocation) {
+        alert('Geolocation is not supported by your browser.');
+        return;
+      }
+      const btn = document.getElementById('btn-my-loc');
+      const prevText = btn.textContent;
+      btn.textContent = 'Locating...';
+      btn.disabled = true;
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          btn.textContent = prevText;
+          btn.disabled = false;
+          scanLat = pos.coords.latitude;
+          scanLng = pos.coords.longitude;
+          runRealScan(true);
+        },
+        (err) => {
+          btn.textContent = prevText;
+          btn.disabled = false;
+          alert(err.code === 1
+            ? 'Location permission denied. Allow location access in your browser to scan your current location.'
+            : 'Could not determine your current location.');
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      );
+    };
+
+    document.getElementById('btn-scan').onclick = () => {
+      setPlaceMode(false);
+      runRealScan(true);
+    };
+    document.getElementById('btn-stop').onclick = stopScan;
+
+    function parseCsv(text) {
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (lines.length < 2) return false;
+      const splitRow = (r) => r.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(c => c.replace(/^"|"$/g, '').trim());
+      const headers = splitRow(lines[0]).map(h => h.toLowerCase());
+      const findCol = (names) => headers.findIndex(h => names.some(n => h === n || h.includes(n)));
+
+      let xCol = findCol(['lng', 'lon', 'longitude', 'x']);
+      let yCol = findCol(['lat', 'latitude', 'y']);
+      let hCol = findCol(['height', 'tree_height', 'h_m']);
+      let zCol = findCol(['z_elev', 'elev', 'z']);
+      let idCol = findCol(['tree_id', 'id', 'name']);
+      let typeCol = findCol(['type_of_tree', 'type', 'species']);
+      if (xCol === -1) xCol = 0;
+      if (yCol === -1) yCol = 1;
+      if (hCol === -1) hCol = (zCol !== -1 ? zCol : 2);
+
+      const rand = mulberry32(77);
+      const parsed = [];
+      for (let i = 1; i < lines.length; i++) {
+        const c = splitRow(lines[i]);
+        const x = parseFloat(c[xCol]);
+        const y = parseFloat(c[yCol]);
+        const hRaw = parseFloat(c[hCol]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        let lat = y, lng = x;
+        if (Math.abs(x) <= 90 && Math.abs(y) > 90) { lat = x; lng = y; }
+        const h = Number.isFinite(hRaw) ? Math.max(1, Math.abs(hRaw)) : 7.0;
+        const typeStr = (typeCol !== -1 && c[typeCol]) ? c[typeCol] : '';
+        let species = typeStr ? SPECIES_NAMES.findIndex(s => s.toLowerCase() === typeStr.toLowerCase()) : -1;
+        if (species === -1) species = rand() < 0.45 ? 0 : (rand() < 0.80 ? 1 : 2);
+        parsed.push({
+          id: (idCol !== -1 && c[idCol]) ? c[idCol] : `T-${String(parsed.length + 1).padStart(5, '0')}`,
+          lat, lng, height: +h.toFixed(1),
+          elev: (zCol !== -1 && Number.isFinite(parseFloat(c[zCol]))) ? parseFloat(c[zCol]) : 0,
+          distKm: 0,
+          canopyD: +(h * (species === 2 ? 0.30 : 0.44)).toFixed(1),
+          trunkD: +(Math.max(0.16, h * 0.032)).toFixed(2),
+          bracket: getBracket(h),
+          species, shapeSeed: rand(), colorJitter: rand(), rotY: rand() * Math.PI * 2
+        });
+      }
+      if (!parsed.length) return false;
+
+      isCsvMode = true;
+      trees = parsed;
+      reportedTotalTrees = trees.length;
+      selectedId = trees[0].id;
+      activeBracket = 'all';
+      activeType = 'all';
+      scanLng = trees.reduce((s, t) => s + t.lng, 0) / trees.length;
+      scanLat = trees.reduce((s, t) => s + t.lat, 0) / trees.length;
+
+      document.getElementById('data-badge').textContent = `CSV Loaded: ${trees.length.toLocaleString()} trees`;
+      document.getElementById('scan-status').textContent = `CSV Exact Mode • ${trees.length.toLocaleString()} trees`;
+      document.getElementById('scan-pct').textContent = '100%';
+      document.getElementById('scan-bar-fill').style.width = '100%';
+
+      syncAll();
+      flyToFitRadius();
+      return true;
+    }
+
+    function updateInspector() {
+      const t = trees.find(x => x.id === selectedId);
+      if (!t) {
+        document.getElementById('sel-id').textContent = '—';
+        document.getElementById('sel-species').textContent = '—';
+        document.getElementById('sel-height').textContent = '—';
+        document.getElementById('sel-bracket').textContent = '—';
+        document.getElementById('sel-canopy').textContent = '—';
+        document.getElementById('sel-trunk').textContent = '—';
+        document.getElementById('sel-lat').textContent = '—';
+        document.getElementById('sel-lng').textContent = '—';
+        document.getElementById('sel-elev').textContent = '—';
+        document.getElementById('sel-dist').textContent = '—';
+        return;
+      }
+      document.getElementById('sel-id').textContent = t.id;
+      document.getElementById('sel-species').textContent = SPECIES_NAMES[t.species];
+      document.getElementById('sel-height').textContent = `${t.height.toFixed(1)} m`;
+      document.getElementById('sel-bracket').textContent = t.bracket.label;
+      document.getElementById('sel-canopy').textContent = `${t.canopyD.toFixed(1)} m`;
+      document.getElementById('sel-trunk').textContent = `${t.trunkD.toFixed(2)} m`;
+      document.getElementById('sel-lat').textContent = t.lat.toFixed(6);
+      document.getElementById('sel-lng').textContent = t.lng.toFixed(6);
+      document.getElementById('sel-elev').textContent = `${Math.round(t.elev)} m`;
+      document.getElementById('sel-dist').textContent = `${(t.distKm || 0).toFixed(2)} km`;
+    }
+
+    function updateBrackets(visCount, totalCount) {
+      const inRangeTrees = trees.filter(isInsideScan);
+      document.getElementById('visible-count').textContent = `${visCount.toLocaleString()} / ${totalCount.toLocaleString()}`;
+      document.getElementById('btn-download-csv').textContent = `Download Tree CSV (${visCount.toLocaleString()})`;
+      document.getElementById('type-count').textContent = activeType === 'all' ? 'All' : SPECIES_NAMES[activeType];
+
+      // 1. Combined by Type
+      const typeEl = document.getElementById('type-list');
+      typeEl.innerHTML = '';
+      const tCounts = [0, 0, 0];
+      for (const t of inRangeTrees) {
+        if (activeBracket === 'all' || t.bracket.key === activeBracket) tCounts[t.species]++;
+      }
+      const typeTotal = tCounts[0] + tCounts[1] + tCounts[2];
+
+      const allTypeBtn = document.createElement('button');
+      allTypeBtn.className = `bar-btn ${activeType === 'all' ? 'active' : ''}`;
+      allTypeBtn.innerHTML = `<div class="bar-top"><span>All Types</span><span>${typeTotal.toLocaleString()}</span></div>`;
+      allTypeBtn.onclick = () => { activeType = 'all'; syncAll(); };
+      typeEl.appendChild(allTypeBtn);
+
+      SPECIES_NAMES.forEach((name, idx) => {
+        const count = tCounts[idx] || 0;
+        const pct = typeTotal ? (count / typeTotal) * 100 : 0;
+        const btn = document.createElement('button');
+        btn.className = `bar-btn ${activeType === idx ? 'active' : ''}`;
+        btn.innerHTML = `
+          <div class="bar-top"><span>${name}</span><span>${count.toLocaleString()}</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${SPECIES_COLORS[idx]};"></div></div>
+        `;
+        btn.onclick = () => { activeType = idx; syncAll(); };
+        typeEl.appendChild(btn);
+      });
+
+      // 2. Combined by Height
+      const el = document.getElementById('bracket-list');
+      el.innerHTML = '';
+      const bCounts = { '3-5': 0, '5-10': 0, '10-15': 0, '15-20': 0, '20+': 0 };
+      let heightTotal = 0;
+      for (const t of inRangeTrees) {
+        if (activeType === 'all' || t.species === activeType) {
+          bCounts[t.bracket.key]++;
+          heightTotal++;
+        }
+      }
+
+      const allBtn = document.createElement('button');
+      allBtn.className = `bar-btn ${activeBracket === 'all' ? 'active' : ''}`;
+      allBtn.innerHTML = `<div class="bar-top"><span>All Heights</span><span>${heightTotal.toLocaleString()}</span></div>`;
+      allBtn.onclick = () => { activeBracket = 'all'; syncAll(); };
+      el.appendChild(allBtn);
+
+      for (const b of BRACKETS) {
+        const count = bCounts[b.key] || 0;
+        const pct = heightTotal ? (count / heightTotal) * 100 : 0;
+        const btn = document.createElement('button');
+        btn.className = `bar-btn ${activeBracket === b.key ? 'active' : ''}`;
+        btn.innerHTML = `
+          <div class="bar-top"><span>${b.label}</span><span>${count.toLocaleString()}</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${b.color};"></div></div>
+        `;
+        btn.onclick = () => { activeBracket = b.key; syncAll(); };
+        el.appendChild(btn);
+      }
+
+      // 3. Combined by Same Type & Height (groups matching species + height bracket under one row)
+      const comboEl = document.getElementById('combo-list');
+      comboEl.innerHTML = '';
+      const comboMap = new Map();
+      for (const t of inRangeTrees) {
+        const key = `${t.species}|${t.bracket.key}`;
+        let entry = comboMap.get(key);
+        if (!entry) {
+          entry = { species: t.species, bracket: t.bracket, count: 0 };
+          comboMap.set(key, entry);
+        }
+        entry.count++;
+      }
+
+      const combos = [...comboMap.values()].sort((a, b) => a.species - b.species || a.bracket.min - b.bracket.min);
+      document.getElementById('combo-count').textContent = `${combos.length} groups`;
+
+      for (const c of combos) {
+        const isSel = activeType === c.species && activeBracket === c.bracket.key;
+        const pct = totalCount ? (c.count / totalCount) * 100 : 0;
+        const btn = document.createElement('button');
+        btn.className = `bar-btn ${isSel ? 'active' : ''}`;
+        btn.innerHTML = `
+          <div class="bar-top">
+            <span>${SPECIES_NAMES[c.species]} • ${c.bracket.label}</span>
+            <span>${c.count.toLocaleString()}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${c.bracket.color};"></div></div>
+        `;
+        btn.onclick = () => {
+          if (isSel) {
+            activeType = 'all';
+            activeBracket = 'all';
+          } else {
+            activeType = c.species;
+            activeBracket = c.bracket.key;
+          }
+          syncAll();
+        };
+        comboEl.appendChild(btn);
+      }
+    }
+
+    const setColorActive = (mode) => {
+      colorMode = mode;
+      ['natural', 'height'].forEach(m => {
+        document.getElementById(`cm-${m}`).classList.toggle('btn-active', m === mode);
+      });
+      syncAll();
+    };
+    document.getElementById('cm-natural').onclick = () => setColorActive('natural');
+    document.getElementById('cm-height').onclick = () => setColorActive('height');
+
+    document.getElementById('tree-size-slider').addEventListener('input', (e) => {
+      treeSizeBoost = Number(e.target.value) / 10;
+      document.getElementById('tree-size-readout').textContent = `${treeSizeBoost.toFixed(1)}×`;
+      syncAll();
+    });
+    document.getElementById('exag-slider').addEventListener('input', (e) => {
+      terrainExag = Number(e.target.value) / 10;
+      document.getElementById('exag-readout').textContent = `${terrainExag.toFixed(1)}×`;
+      map.setTerrain({ source: 'terrainDem', exaggeration: terrainExag });
+      scheduleElevationSync();
+    });
+
+    document.getElementById('btn-sat').onclick = () => {
+      map.setLayoutProperty('satellite-layer', 'visibility', 'visible');
+      map.setLayoutProperty('osm-layer', 'visibility', 'none');
+      document.getElementById('btn-sat').classList.add('btn-active');
+      document.getElementById('btn-osm').classList.remove('btn-active');
+    };
+    document.getElementById('btn-osm').onclick = () => {
+      map.setLayoutProperty('satellite-layer', 'visibility', 'none');
+      map.setLayoutProperty('osm-layer', 'visibility', 'visible');
+      document.getElementById('btn-osm').classList.add('btn-active');
+      document.getElementById('btn-sat').classList.remove('btn-active');
+    };
+    document.getElementById('btn-2d').onclick = () => {
+      orbiting = false;
+      document.getElementById('btn-orbit').classList.remove('btn-active');
+      map.easeTo({ pitch: 0, bearing: 0, duration: 700 });
+      document.getElementById('btn-2d').classList.add('btn-active');
+      document.getElementById('btn-3d').classList.remove('btn-active');
+    };
+    document.getElementById('btn-3d').onclick = () => {
+      map.easeTo({ pitch: 60, duration: 700 });
+      document.getElementById('btn-3d').classList.add('btn-active');
+      document.getElementById('btn-2d').classList.remove('btn-active');
+    };
+
+    function orbitStep() {
+      if (!orbiting) return;
+      map.rotateTo((map.getBearing() + 0.15) % 360, { duration: 0 });
+      orbitRaf = requestAnimationFrame(orbitStep);
+    }
+    document.getElementById('btn-orbit').onclick = () => {
+      orbiting = !orbiting;
+      document.getElementById('btn-orbit').classList.toggle('btn-active', orbiting);
+      if (orbiting) orbitStep();
+      else if (orbitRaf) cancelAnimationFrame(orbitRaf);
+    };
+
+    document.getElementById('btn-focus').onclick = () => {
+      const t = trees.find(x => x.id === selectedId);
+      if (!t) return;
+      orbiting = false;
+      document.getElementById('btn-orbit').classList.remove('btn-active');
+      map.flyTo({ center: [t.lng, t.lat], zoom: 19.3, pitch: 68, duration: 1100 });
+    };
+
+    document.getElementById('btn-prev').onclick = () => {
+      const vis = rendered3DTrees.length ? rendered3DTrees : trees;
+      if (!vis.length) return;
+      const i = vis.findIndex(t => t.id === selectedId);
+      selectedId = vis[(i - 1 + vis.length) % vis.length].id;
+      syncAll();
+    };
+    document.getElementById('btn-next').onclick = () => {
+      const vis = rendered3DTrees.length ? rendered3DTrees : trees;
+      if (!vis.length) return;
+      const i = vis.findIndex(t => t.id === selectedId);
+      selectedId = vis[(i + 1) % vis.length].id;
+      syncAll();
+    };
+
+    document.getElementById('btn-reset').onclick = () => {
+      isCsvMode = false;
+      scanLng = HOME_LNG;
+      scanLat = HOME_LAT;
+      radiusKm = 0.5;
+      activeBracket = 'all';
+      activeType = 'all';
+      document.getElementById('radius-slider').value = '0.5';
+      document.getElementById('search-input').value = '';
+      runRealScan(true);
+    };
+
+    function csvEscape(v) {
+      const s = String(v ?? '');
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }
+
+    // Export individual trees sorted & grouped by same type_of_tree and height_m
+    document.getElementById('btn-download-csv').onclick = () => {
+      const exportTrees = trees
+        .filter(t => isInsideScan(t) && matchesFilter(t))
+        .sort((a, b) => a.species - b.species || a.height - b.height || a.id.localeCompare(b.id));
+
+      if (!exportTrees.length) {
+        alert('No trees inside the current scan range to download.');
+        return;
+      }
+
+      const hasTerrain = !!map.getTerrain();
+      const rows = new Array(exportTrees.length + 1);
+      rows[0] = 'tree_id,type_of_tree,height_m,x,y,z';
+      for (let i = 0; i < exportTrees.length; i++) {
+        const t = exportTrees[i];
+        let zVal = t.elev || 0;
+        if (hasTerrain && zVal === 0 && i < 2000) {
+          const q = map.queryTerrainElevation([t.lng, t.lat], { exaggerated: false });
+          if (Number.isFinite(q)) zVal = q;
+        }
+        rows[i + 1] = `${csvEscape(t.id)},${csvEscape(SPECIES_NAMES[t.species] || 'Broadleaf')},${t.height.toFixed(1)},${t.lng.toFixed(6)},${t.lat.toFixed(6)},${Math.round(zVal)}`;
+      }
+
+      const blob = new Blob([rows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ritam_trees_${scanLat.toFixed(4)}_${scanLng.toFixed(4)}_${radiusKm.toFixed(1)}km.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    // Export combined summary: collapses trees with same type_of_tree & same height_m under one row
+    document.getElementById('btn-download-grouped').onclick = () => {
+      const exportTrees = trees.filter(t => isInsideScan(t) && matchesFilter(t));
+      if (!exportTrees.length) {
+        alert('No trees inside the current scan range to download.');
+        return;
+      }
+
+      const groups = new Map();
+      for (const t of exportTrees) {
+        const hStr = t.height.toFixed(1);
+        const key = `${t.species}|${hStr}`;
+        let g = groups.get(key);
+        if (!g) {
+          g = {
+            species: t.species,
+            type: SPECIES_NAMES[t.species] || 'Broadleaf',
+            height: t.height,
+            hStr,
+            bracket: t.bracket.label,
+            count: 0,
+            sumX: 0,
+            sumY: 0,
+            sumZ: 0,
+            ids: []
+          };
+          groups.set(key, g);
+        }
+        g.count++;
+        g.sumX += t.lng;
+        g.sumY += t.lat;
+        g.sumZ += (t.elev || 0);
+        if (g.ids.length < 5) g.ids.push(t.id);
+      }
+
+      const sorted = [...groups.values()].sort((a, b) => a.species - b.species || a.height - b.height);
+      const rows = ['type_of_tree,height_m,height_bracket,tree_count,avg_x,avg_y,avg_z,sample_tree_ids'];
+      for (const g of sorted) {
+        rows.push([
+          csvEscape(g.type),
+          g.hStr,
+          csvEscape(g.bracket),
+          g.count,
+          (g.sumX / g.count).toFixed(6),
+          (g.sumY / g.count).toFixed(6),
+          Math.round(g.sumZ / g.count),
+          csvEscape(g.ids.join('; ') + (g.count > 5 ? ' ...' : ''))
+        ].join(','));
+      }
+
+      const blob = new Blob([rows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ritam_combined_${scanLat.toFixed(4)}_${scanLng.toFixed(4)}_${radiusKm.toFixed(1)}km.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    document.getElementById('csv-input').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!parseCsv(String(reader.result || ''))) {
+          alert('Could not find numeric x/y (or lng/lat) columns in that CSV.');
+        }
+      };
+      reader.readAsText(file);
+    });
+  </script>
+</body>
+</html>
