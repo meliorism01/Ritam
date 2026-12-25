@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.Map;
 
@@ -53,6 +54,34 @@ public class RasterServiceClient {
             throw new IllegalStateException("Raster service returned status " + response.getStatusCode());
         }
         return (Map<String, Object>) response.getBody();
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> fetchStacNdvi(double lat, double lon, double radiusM, double maxCloudCover, String targetDate) {
+        UriComponentsBuilder uri = UriComponentsBuilder
+                .fromHttpUrl(properties.getAi().getRasterServiceUrl() + "/stac/ndvi")
+                .queryParam("lat", lat)
+                .queryParam("lon", lon)
+                .queryParam("radius_m", radiusM)
+                .queryParam("max_cloud_cover", maxCloudCover);
+        if (targetDate != null && !targetDate.isBlank()) {
+            uri.queryParam("target_date", targetDate);
+        }
+        ResponseEntity<Map> response = restTemplate.getForEntity(uri.toUriString(), Map.class);
+        return response.getBody() != null ? (Map<String, Object>) response.getBody() : Map.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> scanCanopyHeight(double lat, double lon, double radiusM, double minH) {
+        String url = UriComponentsBuilder
+                .fromHttpUrl(properties.getAi().getRasterServiceUrl() + "/canopy/scan")
+                .queryParam("lat", lat)
+                .queryParam("lon", lon)
+                .queryParam("radius_m", radiusM)
+                .queryParam("min_h", minH)
+                .toUriString();
+        ResponseEntity<Map> response = restTemplate.getForEntity(url, Map.class);
+        return response.getBody() != null ? (Map<String, Object>) response.getBody() : Map.of();
     }
 
     private static class NamedByteArrayResource extends ByteArrayResource {

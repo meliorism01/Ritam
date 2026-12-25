@@ -461,6 +461,9 @@ public class Detectree2VerificationService {
     @Transactional(readOnly = true)
     public List<TreeVerificationReview> listAnomalyReviews(UUID projectId, UUID anomalyId) {
         projectService.getProjectEntityAuthorized(projectId);
+        anomalyRepository.findById(anomalyId)
+                .filter(a -> a.getProjectId().equals(projectId))
+                .orElseThrow(() -> new ResourceNotFoundException("Tree change anomaly not found"));
         return reviewRepository.findByAnomalyIdOrderByReviewedAtDesc(anomalyId);
     }
 
