@@ -1190,5 +1190,35 @@ export const apiClient = {
     });
     if (!res.ok) throw new Error(`Anomaly review failed (${res.status})`);
     return await res.json();
+  },
+
+  async listDetectree2Comparisons(projectId) {
+    const res = await fetch(`${API_BASE_URL}/projects/${projectId}/detectree2/comparisons`, { headers: authHeaders() });
+    if (!res.ok) return [];
+    return await res.json();
+  },
+
+  // Unified 2D/3D Geospatial Map Context (Phases 1-10 + Detectree2 + STAC/Canopy)
+  async getProjectMapContext(projectId) {
+    const res = await fetch(`${API_BASE_URL}/projects/${projectId}/map-context`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(`Map context failed (${res.status})`);
+    return await res.json();
+  },
+
+  async getProjectStacNdvi(projectId, { lat, lon, radiusM = 2000, maxCloudCover = 20, targetDate } = {}) {
+    const params = new URLSearchParams({ radius_m: String(radiusM), max_cloud_cover: String(maxCloudCover) });
+    if (lat != null && lon != null) { params.set('lat', String(lat)); params.set('lon', String(lon)); }
+    if (targetDate) params.set('target_date', targetDate);
+    const res = await fetch(`${API_BASE_URL}/projects/${projectId}/map-context/stac-ndvi?${params}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(`STAC NDVI failed (${res.status})`);
+    return await res.json();
+  },
+
+  async getProjectCanopyHeight(projectId, { lat, lon, radiusM = 500 } = {}) {
+    const params = new URLSearchParams({ radius_m: String(radiusM) });
+    if (lat != null && lon != null) { params.set('lat', String(lat)); params.set('lon', String(lon)); }
+    const res = await fetch(`${API_BASE_URL}/projects/${projectId}/map-context/canopy-height?${params}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(`Canopy scan failed (${res.status})`);
+    return await res.json();
   }
 };

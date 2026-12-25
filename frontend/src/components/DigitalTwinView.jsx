@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiClient } from '../api/client';
+import SpatialMap from './SpatialMap';
 import { Activity, AlertTriangle, Calendar, CheckCircle2, Clock, GitBranch, Layers, Plus, RefreshCw, Search, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
 
 const STATUS_META = {
@@ -287,7 +288,7 @@ export default function DigitalTwinView({ selectedProject, onNavigateTab }) {
       </div>
 
       {/* Bottom 2-column: Node Detail Drawer + Tender Registration & NDVI Analytics */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px', marginBottom: '18px' }}>
         <div style={{ backgroundColor: '#fff', border: '1px solid var(--border-light)', borderRadius: '8px', padding: '16px', fontSize: '12px' }}>
           <h4 style={{ margin: '0 0 10px 0', fontSize: '14px' }}>Selected Lifecycle Node Details</h4>
           {!selectedNode ? (
@@ -343,6 +344,14 @@ export default function DigitalTwinView({ selectedProject, onNavigateTab }) {
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Unified 2D/3D Geospatial Twin Map */}
+      <div style={{ backgroundColor: '#fff', border: '1px solid var(--border-light)', borderRadius: '8px', padding: '16px' }}>
+        <h4 style={{ margin: '0 0 10px 0', fontSize: '14px' }}>2D / 3D Geospatial Digital Twin</h4>
+        <div style={{ height: '480px', borderRadius: '6px', overflow: 'hidden' }}>
+          <SpatialMap selectedProject={selectedProject} projects={selectedProject ? [selectedProject] : []} />
         </div>
       </div>
     </div>
