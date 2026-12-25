@@ -103,15 +103,15 @@ Detailed architecture: [docs/architecture.md](docs/architecture.md)
 
 ```mermaid
 flowchart LR
-    UI["React 19 + Vite (5173)<br/>UnifiedMapLibreMap + Three.js"] -->|REST + JWT| API["Spring Boot 3.3.5 / Java 21 (8000)<br/>Phases 1–10 + ProjectMapContext"]
-    API -->|JPA / Hibernate Spatial / Flyway V1–V15| DB[("PostgreSQL 18.6 + PostGIS 3.7 (5432)")]
-    API -->|ObjectStorageService| FS["Local Storage / MinIO (SHA-256)"]
-    API -->|HTTP| DOC["ai/ritam-doc-ai (8091/8093)"]
-    API -->|HTTP| RASTER["ai/ritam-raster-service (8094)"]
-    API -->|HTTP| VISION["ai/ritam-vision-service (8095)"]
-    RASTER -->|HTTPS / vsicurl| EXT["Element84 STAC · Meta/WRI CHM"]
-    UI -->|XYZ / Vector / DEM| TILES["Esri · OSM · OpenFreeMap · AWS Terrarium"]
-    API -.->|OAuth2 (creds required)| CDSE["Copernicus CDSE"]
+    UI["React 19 + Vite (5173)<br/>UnifiedMapLibreMap + Three.js"] -->|"REST + JWT"| API["Spring Boot 3.3.5 / Java 21 (8000)<br/>Phases 1–10 + ProjectMapContext"]
+    API -->|"JPA / Hibernate Spatial / Flyway V1–V15"| DB[("PostgreSQL 18.6 + PostGIS 3.7 (5432)")]
+    API -->|"ObjectStorageService"| FS["Local Storage / MinIO (SHA-256)"]
+    API -->|"HTTP"| DOC["ai/ritam-doc-ai (8091/8093)"]
+    API -->|"HTTP"| RASTER["ai/ritam-raster-service (8094)"]
+    API -->|"HTTP"| VISION["ai/ritam-vision-service (8095)"]
+    RASTER -->|"HTTPS / vsicurl"| EXT["Element84 STAC · Meta/WRI CHM"]
+    UI -->|"XYZ / Vector / DEM"| TILES["Esri · OSM · OpenFreeMap · AWS Terrarium"]
+    API -.->|"OAuth2 (creds required)"| CDSE["Copernicus CDSE"]
 ```
 
 ---

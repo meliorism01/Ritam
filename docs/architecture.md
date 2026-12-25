@@ -13,12 +13,12 @@ flowchart TB
     VISION["ai/ritam-vision-service (8095)<br/>RT-DETR · SAM 2.1 · Detectree2 · Co-Reg"]
     EXT["External Sources<br/>Element84 STAC · AWS Terrarium · Meta/WRI CHM · Esri/OSM · Copernicus CDSE"]
 
-    UI -->|REST + Bearer JWT| API
-    API -->|JPA / Hibernate Spatial| DB
-    API -->|ObjectStorageService| FS
-    API -->|HTTP| DOC
-    API -->|HTTP| RASTER
-    API -->|HTTP| VISION
-    RASTER -->|HTTPS / vsicurl| EXT
-    API -.->|OAuth2 (creds required)| EXT
+    UI -->|"REST + Bearer JWT"| API
+    API -->|"JPA / Hibernate Spatial"| DB
+    API -->|"ObjectStorageService"| FS
+    API -->|"HTTP"| DOC
+    API -->|"HTTP"| RASTER
+    API -->|"HTTP"| VISION
+    RASTER -->|"HTTPS / vsicurl"| EXT
+    API -.->|"OAuth2 (creds required)"| EXT
 ```
