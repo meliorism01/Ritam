@@ -28,7 +28,7 @@ Intended end-to-end operational loop:
   - Automated image-to-image co-registration (`image_coregistration.py`) using FFT phase correlation, Harris keypoints, NCC patch matching, RANSAC (`similarity`/`translation`/`affine`), geometric distortion guards, and `REGISTRATION_FAILED` rejection.
   - Overlapping tile inference adapter (`detectree2_adapter.py`), cross-tile IoU deduplication (`crown_postprocessor.py`), and NoData-excluded metric temporal matching (`temporal_matcher.py`).
 - **Compliance Decision Engine (Phase 8):** Authority-gated compliance assessments, evidence traceability, and decision audit trails.
-- **Reporting & Departmental Communication (Phase 9) & Environmental Digital Twin (Phase 10):** Centralized report generation, departmental correspondence, and unified historical project state views.
+- **Unified 2D/3D Map & Environmental Digital Twin (Phases 9–10):** Single MapLibre GL JS `4.7.1` + Three.js `0.147.0` engine (`UnifiedMapLibreMap.jsx`) combining zero-key Esri/OSM/OpenFreeMap 3D buildings, AWS Terrarium 3D terrain, Element84 STAC Sentinel-2 L2A NDVI (`/stac/ndvi` with Baseline `04.00` clamp fix), Meta/WRI 1 m Canopy Height peaks (`/canopy/scan`), and PostGIS Phase 1–10 layers via `/api/v1/projects/{projectId}/map-context`.
 
 ---
 
